@@ -2149,20 +2149,22 @@ impl App {
                 let is = w.current(now);
                 let was = self.used_up.insert((p.id.clone(), w.label.clone(), w.length), is.used);
                 if let Some(t) = was.and_then(|was| usage::turn(was, is.used)).filter(|_| seat != Seat::Hidden) {
-                    news.push((p.name.clone(), t, is));
+                    news.push((p.name.clone(), t, is, p.maker == usage::maker(self.st.cfg.ai.brain)));
                 }
             }
         }
         if self.st.cfg.ai.warn && !self.quiet() {
-            for (name, t, w) in news {
+            for (name, t, w, used) in news {
+                // Only for the one that does the work.
+                let hint = if used { format!(". {}", tr("Click the sign of the AI on the bar to switch")) } else { String::new() };
                 let what = crate::views::widgets::window_name(&w);
                 let limit = |used| crate::views::bar::limit(&self.st.cfg.ai, used);
                 match t {
                     Turn::NearlyOut if w.resets_at > now => self.say(
                         &format!("{name}: {}", tr("limit nearly used up")),
-                        &format!("{what}: {}, {}", limit(w.used), tr("resets in {}").replace("{}", &drift_core::i18n::span(w.resets_at - now))),
+                        &format!("{what}: {}, {}{hint}", limit(w.used), tr("resets in {}").replace("{}", &drift_core::i18n::span(w.resets_at - now))),
                     ),
-                    Turn::NearlyOut => self.say(&format!("{name}: {}", tr("limit nearly used up")), &format!("{what}: {}", limit(w.used))),
+                    Turn::NearlyOut => self.say(&format!("{name}: {}", tr("limit nearly used up")), &format!("{what}: {}{hint}", limit(w.used))),
                     Turn::Fresh => self.say(&format!("{name}: {}", tr("limit is back")), &what),
                 }
             }

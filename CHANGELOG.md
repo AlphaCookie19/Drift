@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates.
 What changed in Smooth before Drift began is in [docs/SMOOTH-CHANGELOG.md](docs/SMOOTH-CHANGELOG.md).
 
+## 0.10.5
+
+### Better
+
+- When an AI has run out, or nearly, Drift also says how to switch to another one. This goes for all of them: a limit that is reached, a credit that is used up, and Ollama when it is not running.
+
 ## 0.10.4
 
 ### New
