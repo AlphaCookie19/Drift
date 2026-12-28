@@ -50,6 +50,13 @@ pub enum Deed {
     Missed(Option<f64>),
     /// The user goes away, or is back.
     Away(bool),
+    /// Write that down, read what was written down in the last days, or show all of it.
+    Note(String),
+    Notes(i64),
+    OpenNotes,
+    /// The text the user has copied, and a new one in its place.
+    Copied,
+    Copy(String),
     /// Open all of a setup. What the user said for it.
     StartSetup(String),
     /// Take what is open now for that. The model does not get to say what it is.
@@ -296,6 +303,11 @@ pub fn tools() -> Value {
         one("remind", "Remind the user of something at a certain time today or later.", &[("what", "A few words"), ("when", "Local date and time as YYYY-MM-DD HH:MM")]),
         json!({"name": "what_did_i_miss", "description": "The notifications of the user's apps. For questions such as what did I miss, what happened in the past hour, or do I have messages.", "inputSchema": {"type": "object", "properties": {"hours": {"type": "number", "description": "How far back, up to 24. Leave it out for the time since the user went away."}}}}),
         json!({"name": "mark_away", "description": "The “Mark me as AFK” button in the taskbar: shows that the user is away from the keyboard (AFK), or is back. For I am going away, be right back, brb, stepping out, lunch, and for I am back.", "inputSchema": {"type": "object", "properties": {"away": {"type": "boolean"}}, "required": ["away"]}}),
+        one("take_note", "Write down a quick note for the user, with the time. For requests such as note that Anna wants the guide. Not for typing into an app.", &[("text", "The note in the user's own words")]),
+        json!({"name": "read_notes", "description": "The quick notes the user has taken with Drift, for questions such as what did I note today.", "inputSchema": {"type": "object", "properties": {"days": {"type": "integer", "minimum": 1, "maximum": 366, "description": "How many days back; 1 is today"}}, "required": ["days"]}}),
+        one("open_notes", "Show the list of the user's quick notes in a text editor.", &[]),
+        one("read_copied", "The text the user has copied. Only when the user speaks of what they copied, of the clipboard, or of this or that text without saying where it is: make this shorter, fix the grammar, draft a reply to this.", &[]),
+        one("copy_text", "Put a text where the user can paste it with Ctrl+V. For the result of anything that was to be written, shortened, corrected or translated.", &[("text", "Only the text itself, ready to use, with its line breaks")]),
         one("start_setup", "Open everything in one of the user's saved setups. For requests such as “start work”. The names are given with each request.", &[("name", "The words of the setup, such as start work")]),
         one("save_setup", "Save the apps and web pages that are open now as a setup, in place of the one with that name if there is one. For requests such as “save this as my video setup”. The user is asked first.", &[("name", "What the user will say to open it, such as start video")]),
         json!({"name": "fill_setup", "description": "Say which apps and web pages belong to a setup, by their names, whether they are open or not. For requests such as “put Slack and Notion in start work” or “add Spotify to my personal setup”. The user is asked first.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "What the user says to open it, such as start work"}, "apps": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": FILES, "description": "Names of installed apps, or addresses of web pages"}, "add": {"type": "boolean", "description": "true: next to what is in it. false: instead of that"}, "opens": {"type": "boolean", "description": "false when these should only be grouped on the bar and not open with the setup. An app that is in it already can be changed this way, with add true"}}, "required": ["name", "apps", "add"]}}),
@@ -392,6 +404,11 @@ impl Deed {
             "remind" => Deed::Remind(line(text("what")?)?, moment(&text("when")?).ok_or("when has to look like 2026-01-31 15:00")?),
             "what_did_i_miss" => Deed::Missed(args["hours"].as_f64()),
             "mark_away" => Deed::Away(args["away"].as_bool().ok_or("away is missing")?),
+            "take_note" => Deed::Note(text("text")?),
+            "read_notes" => Deed::Notes(args["days"].as_i64().unwrap_or(1).clamp(1, 366)),
+            "open_notes" => Deed::OpenNotes,
+            "read_copied" => Deed::Copied,
+            "copy_text" => Deed::Copy(args["text"].as_str().map(str::trim).filter(|t| !t.is_empty() && t.len() < 100_000).ok_or("text is missing")?.replace("\r\n", "\n").replace('\n', "\r\n")),
             "start_setup" => Deed::StartSetup(line(text("name")?)?),
             "fill_setup" => {
                 let all: Vec<String> = args["apps"].as_array().into_iter().flatten().filter_map(|a| Some(a.as_str()?.trim().to_string())).filter(|a| !a.is_empty()).take(FILES).collect();
@@ -426,6 +443,11 @@ impl Deed {
             | Deed::Media(_)
             | Deed::Missed(_)
             | Deed::Away(_)
+            | Deed::Note(_)
+            | Deed::Notes(_)
+            | Deed::OpenNotes
+            | Deed::Copied
+            | Deed::Copy(_)
             | Deed::Timer(..)
             | Deed::StopTimer
             | Deed::Remind(..)
@@ -464,6 +486,11 @@ impl Deed {
             Deed::Timer(s, _) => format!("Starting a timer for {}", crate::date::countdown(*s)),
             Deed::Missed(_) => "Looking at your notifications".into(),
             Deed::Away(a) => if *a { "Marking you as away" } else { "Welcome back" }.into(),
+            Deed::Note(t) => format!("Noting: {t}"),
+            Deed::Notes(_) => "Reading your notes".into(),
+            Deed::OpenNotes => "Opening your notes".into(),
+            Deed::Copied => "Reading what you copied".into(),
+            Deed::Copy(_) => "Copying the new text".into(),
             Deed::StopTimer => "Ending the timer".into(),
             Deed::Remind(t, _) => format!("Setting a reminder: {t}"),
             Deed::Volume(None, l) => format!("Turning the sound {}", l.text()),

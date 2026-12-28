@@ -189,7 +189,7 @@ pub fn pulled(line: &str) -> Result<Option<f32>, String> {
 /// “Switch to DeepSeek”: who shall do the work from now on. It is understood here, because whoever does it now may have run
 /// out. Anything more in it, such as something to do or an app, is a request like any other.
 pub fn swap(said: &str) -> Option<Brains> {
-    let said = said.to_lowercase().replace(['\'', '’'], "").replace("chat gpt", "chatgpt").replace("deep seek", "deepseek").replace("open ai", "openai");
+    let said = said.to_lowercase().replace(['\'', '’'], "").replace('-', " ").replace("chat gpt", "chatgpt").replace("deep seek", "deepseek").replace("open ai", "openai");
     const VERBS: [&str; 6] = ["switch", "swap", "change", "shift", "move", "use"];
     const REST: [&str; 38] = [
         "to",

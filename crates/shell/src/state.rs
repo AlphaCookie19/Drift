@@ -278,6 +278,7 @@ pub enum Act {
     SignIn,
     SignOut,
     LookCodex,
+    OpenNotes,
     /// This one does the work from now on.
     Use(drift_core::config::Brains),
     /// Look what Ollama has, or have it get a model.

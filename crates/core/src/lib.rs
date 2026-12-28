@@ -19,6 +19,7 @@ pub mod layout;
 pub mod live;
 pub mod looks;
 pub mod missed;
+pub mod notes;
 pub mod pointer;
 pub mod quickadd;
 pub mod release;

@@ -70,6 +70,9 @@ pub enum Msg {
     SignedIn(Result<(), String>),
     /// It was called by its name. `false`: nobody can listen for that now.
     Woken(bool),
+    /// It was called, with what was said in the same breath, and that in words.
+    Called(Vec<i16>),
+    CalledFor(Option<String>),
     /// Whether the model for that has arrived.
     WakeModel(bool),
     /// The dictation with this number is over; its text follows.

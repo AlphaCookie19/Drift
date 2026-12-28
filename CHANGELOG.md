@@ -3,6 +3,17 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates.
 What changed in Smooth before Drift began is in [docs/SMOOTH-CHANGELOG.md](docs/SMOOTH-CHANGELOG.md).
 
+## 0.11.0
+
+### New
+
+- Quick notes. Say “Hey Drift, take note that Anna wants the guide” in one breath, and it is saved with the time. No call begins, and what you said stays on your computer. It works in a call and by typing, too. “Hey Drift, what did I note today?” tells them, and My notes, behind the sign of the AI on the bar, opens the list. It is a text file in your documents: Drift notes.txt.
+- What you copied can be worked on. Copy a text, then ask Drift to make it shorter, correct it, translate it or draft a reply to it. The new text is copied for you: press Ctrl+V.
+
+### Better
+
+- Whatever you say in the same breath as “Hey Drift” is no longer lost: the call begins with it.
+
 ## 0.10.5
 
 ### Better

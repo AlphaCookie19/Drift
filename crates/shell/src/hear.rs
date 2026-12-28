@@ -111,6 +111,14 @@ impl Drop for Take {
     }
 }
 
+/// Write down what was said together with the name.
+pub fn write(link: &Link, sound: Vec<i16>, apps: Vec<String>) {
+    let link = link.clone();
+    thread("called", move || {
+        let text = write_down(&sound, &format!("{} {}", hearing::AFTER_HINT, hint(&apps)), &AtomicBool::new(false));
+        link.send(Msg::CalledFor(text.ok().flatten()));
+    });
+}
 fn write_down(sound: &[i16], hint: &str, gone: &AtomicBool) -> Result<Option<String>, String> {
     let fail = |e: std::io::Error| e.to_string();
     let mut c = Command::new(std::env::current_exe().map_err(fail)?);

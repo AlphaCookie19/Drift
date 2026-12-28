@@ -62,7 +62,56 @@ pub fn called(text: &str) -> bool {
     }
 }
 
+/// What was said after the name in the same breath; empty when it was only the name. `None`: that is not its name.
+pub fn after_name(text: &str) -> Option<String> {
+    if !called(text) {
+        return None;
+    }
+    let mut rest = text;
+    let mut next = || {
+        let from = rest.find(char::is_alphanumeric)?;
+        let len = rest[from..].find(|c: char| !c.is_alphanumeric()).unwrap_or(rest.len() - from);
+        let word = rest[from..from + len].to_lowercase();
+        let before = rest;
+        rest = &rest[from + len..];
+        Some((word, &before[from..]))
+    };
+    if next()?.0 == "and" {
+        next();
+    }
+    next();
+    // The hint makes it say the name once more now and then.
+    let mut hey = false;
+    loop {
+        match next() {
+            Some((w, _)) if ["hey", "hay"].contains(&w.as_str()) => hey = true,
+            // Cut off in the middle of it, too.
+            Some((w, _)) if w.starts_with("drif") || hey && ["d", "dr"].contains(&w.as_str()) => hey = false,
+            Some((_, from)) => return Some(from.trim().to_string()),
+            None => return Some(String::new()),
+        }
+    }
+}
+
+/// So short that it can only have been the name, whatever the small model makes of the silence after it.
+pub fn only_name(piece: usize) -> bool {
+    piece <= RATE as usize * 14 / 10
+}
+/// What the better model should expect after the name.
+pub const AFTER_HINT: &str = "Hey Drift, note: send Anna the file. Hey Drift, take a note. Hey Drift, what did I note today?";
+
 const FRAME: usize = RATE as usize / 50;
+/// A pause this long, in frames, ends what is said after the name.
+const OVER: usize = 45;
+/// Nobody asks for something for longer, but a meeting goes on in the background.
+const LONG: usize = RATE as usize * 25;
+#[derive(Debug, PartialEq)]
+pub enum Cut {
+    /// The beginning of something. Is it the name?
+    Start(Vec<i16>),
+    /// All of it, after `go_on`.
+    Whole(Vec<i16>),
+}
 /// Cuts what the microphone hears into what is worth a look: the beginning of everything that is said after a pause.
 #[derive(Default)]
 pub struct Pieces {
@@ -76,9 +125,19 @@ pub struct Pieces {
     voiced: usize,
     /// Somebody goes on talking, and it was looked at already.
     past: bool,
+    /// It began with the name, and is kept until it is over.
+    whole: Option<Vec<i16>>,
 }
 impl Pieces {
-    pub fn add(&mut self, part: &[i16]) -> Option<Vec<i16>> {
+    /// That was the name. Keep it, and what follows.
+    pub fn go_on(&mut self, start: Vec<i16>) {
+        self.whole = Some(start);
+    }
+    /// Does somebody still speak?
+    pub fn speaking(&self) -> bool {
+        self.quiet < 20
+    }
+    pub fn add(&mut self, part: &[i16]) -> Option<Cut> {
         self.rest.extend_from_slice(part);
         let mut out = None;
         while self.rest.len() >= FRAME {
@@ -87,7 +146,7 @@ impl Pieces {
         }
         out
     }
-    fn frame(&mut self, f: &[i16]) -> Option<Vec<i16>> {
+    fn frame(&mut self, f: &[i16]) -> Option<Cut> {
         let loud = (f.iter().map(|s| (*s as f32).powi(2)).sum::<f32>() / FRAME as f32).sqrt();
         // Down at once, up slowly: a fan becomes part of the room, a sentence does not.
         self.floor = if self.floor == 0.0 || loud < self.floor { loud.max(20.0) } else { self.floor * 1.002 };
@@ -95,6 +154,14 @@ impl Pieces {
         self.quiet = if speaks { 0 } else { self.quiet + 1 };
         if self.quiet > 12 {
             self.past = false;
+        }
+        if let Some(w) = &mut self.whole {
+            w.extend_from_slice(f);
+            if self.quiet < OVER && w.len() < LONG {
+                return None;
+            }
+            self.past = self.quiet < OVER;
+            return self.whole.take().map(Cut::Whole);
         }
         if self.piece.is_empty() {
             if speaks && !self.past {
@@ -118,7 +185,7 @@ impl Pieces {
             return None;
         }
         p.resize(p.len().max(RATE as usize * 11 / 10), 0);
-        Some(p)
+        Some(Cut::Start(p))
     }
 }
 /// Names it would otherwise mishear: the user's apps.
@@ -170,7 +237,14 @@ mod tests {
     #[test]
     fn only_the_beginning_of_what_is_said_is_looked_at() {
         let tone = |ms: usize, a: f32| (0..RATE as usize * ms / 1000).map(|i| ((i as f32 * 0.2).sin() * a) as i16).collect::<Vec<_>>();
-        let run = |p: &mut Pieces, v: Vec<i16>| v.chunks(1600).filter_map(|c| p.add(c)).map(|p| p.len() / 160).collect::<Vec<_>>();
+        let run = |p: &mut Pieces, v: Vec<i16>| {
+            v.chunks(1600)
+                .filter_map(|c| p.add(c))
+                .map(|p| match p {
+                    Cut::Start(p) | Cut::Whole(p) => p.len() / 160,
+                })
+                .collect::<Vec<_>>()
+        };
         let mut p = Pieces::default();
         assert_eq!(run(&mut p, tone(2000, 30.0)), [0usize; 0], "a quiet room");
         let v = run(&mut p, [tone(700, 4000.0), tone(1000, 30.0)].concat());
@@ -178,6 +252,39 @@ mod tests {
         let v = run(&mut p, [tone(9000, 4000.0), tone(1000, 30.0)].concat());
         assert!(v.len() == 1 && (215..225).contains(&v[0]), "a long speech is looked at once: {v:?}");
         assert_eq!(run(&mut p, [tone(60, 9000.0), tone(1000, 30.0)].concat()), [0usize; 0], "a click");
+    }
+    #[test]
+    fn what_follows_the_name_is_kept() {
+        for (t, rest) in [
+            ("Hey Drift.", ""),
+            ("Hey, Drift, note: send Anna the guide.", "note: send Anna the guide."),
+            ("Hey Drift. Hey Drift. Open YouTube.", "Open YouTube."),
+            ("And hey, drift", ""),
+            (" Hey Drift. Hey Drifter. Hey Dr", ""),
+            ("Hey Dr. Hey Dr. Hey", ""),
+            ("Hey Drift, Dr. Reid called", "Dr. Reid called"),
+        ] {
+            assert_eq!(after_name(t).as_deref(), Some(rest), "{t}");
+        }
+        assert_eq!(after_name("They drift apart"), None);
+        let tone = |ms: usize, a: f32| (0..RATE as usize * ms / 1000).map(|i| ((i as f32 * 0.2).sin() * a) as i16).collect::<Vec<_>>();
+        let mut p = Pieces::default();
+        let sound = [tone(1000, 30.0), tone(4000, 4000.0), tone(500, 30.0), tone(1500, 4000.0), tone(3000, 30.0)].concat();
+        let mut cuts = vec![];
+        for c in sound.chunks(1600) {
+            match p.add(c) {
+                Some(Cut::Start(s)) if cuts.is_empty() => {
+                    assert!(p.speaking());
+                    p.go_on(s);
+                    cuts.push(0);
+                }
+                Some(Cut::Whole(w)) => cuts.push(w.len() / 1600),
+                Some(Cut::Start(_)) => panic!("it is over"),
+                None => {}
+            }
+        }
+        // Six seconds with the pause in it, a little before and the end of it.
+        assert!(cuts.len() == 2 && (66..74).contains(&cuts[1]), "{cuts:?}");
     }
     #[test]
     fn silence_is_noticed() {

@@ -84,6 +84,7 @@ impl App {
                 self.look_codex();
             }
             Act::LookCodex => self.look_codex(),
+            Act::OpenNotes => self.open_notes(),
             Act::Use(b) => self.use_brain(b),
             Act::LookModels => crate::brain::models(&self.link),
             Act::GetModel => {

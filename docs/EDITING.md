@@ -8,6 +8,8 @@ Where to look for what. [DESIGN.md](DESIGN.md) explains how the parts work toget
 |---|---|
 | What the assistant can do, and what it has to ask for first | `crates/core/src/deeds.rs` |
 | What Claude is told about Drift, and what it is asked | `crates/core/src/brain.rs` |
+| Quick notes, and the words for them | `crates/core/src/notes.rs` |
+| “Hey Drift”, and what is said with it | `crates/core/src/hearing.rs`, `crates/shell/src/wake.rs` |
 | ChatGPT, through Codex | `crates/core/src/codex.rs`, `run_codex` in `crates/shell/src/brain.rs` |
 | The other AIs: their addresses, models and limits | `crates/core/src/agent.rs`, `run_other` in `crates/shell/src/brain.rs` |
 | How each of those things is done in Windows | `crates/platform/src/hands.rs` |

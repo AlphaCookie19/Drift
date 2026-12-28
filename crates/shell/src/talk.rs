@@ -111,6 +111,20 @@ impl App {
             let decided = t.reply(&text);
             return self.talk_decided(decided);
         }
+        // Quick, and it goes nowhere.
+        if let Some(n) = drift_core::notes::taken(&text) {
+            let ok = self.note(&n);
+            // What is being done goes on.
+            if self.st.talk.as_ref().is_some_and(Talk::busy) {
+                return;
+            }
+            let mut t = Talk::default();
+            t.request(text);
+            t.phase = Phase::Done(if ok { tr("Noted") } else { tr("The note could not be saved") }.into());
+            self.st.talk = Some(t);
+            self.talk_changed();
+            return self.call_task();
+        }
         if let Some(b) = drift_core::agent::swap(&text) {
             return self.swap_brain(text, b);
         }
@@ -199,6 +213,11 @@ impl App {
                 return;
             }
             Event::Away(away) => return self.mark_away(away),
+            Event::Noted(t) => return self.say(tr("Noted"), &t),
+            Event::Copy(t, back) => {
+                let _ = back.send(drift_platform::clipboard::write(self.link_host(), &drift_platform::clipboard::Clip::Text(t)));
+                return;
+            }
             Event::Bluetooth(on) => {
                 self.st.net.bluetooth = Some(on);
                 let _ = self.to.net.send(drift_platform::net::Cmd::BluetoothPower(on));

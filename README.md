@@ -18,6 +18,8 @@ an account.
 | “Start work” | opens the apps and sites you chose for that, and leaves alone what is open already |
 | “Go to YouTube and play a lo-fi mix” | searches and plays it in the tab you have |
 | “What did I miss?” | sums up the notifications of the last day |
+| “Hey Drift, take note that Anna wants the guide” | saves it with the time, without a call |
+| “Draft a reply to this email” (after you copied it) | writes it, ready to paste with <kbd>Ctrl</kbd>+<kbd>V</kbd> |
 | “I'm going AFK” | marks you as away and counts how long |
 | “Turn Spotify down and set a timer for 20 minutes” | does both |
 | “Move the PDFs from Downloads to Documents” | shows you the files and asks first |
@@ -76,8 +78,9 @@ same taskbar.
 
 - There is no account and no tracking. Keys are encrypted by Windows and stay on your computer. The ChatGPT login stays in Drift's own folder there.
 - “Hey Drift” and dictation are heard on your computer, with [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
+- Quick notes are a text file in your documents. A note taken with “Hey Drift” is written down on your computer and goes nowhere.
 - In a live call your voice goes to Google. With a free key Google may use what it gets to improve its products.
-- What you ask, and what Drift reads on a page to do it, goes to the AI you chose. With Offline, and without a live call, that is nobody.
+- What you ask, and what Drift reads on a page or from the clipboard to do it, goes to the AI you chose. With Offline, and without a live call, that is nobody.
 - GitHub is asked for new versions, unless you switch that off.
 
 ## Build it

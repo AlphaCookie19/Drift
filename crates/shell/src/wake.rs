@@ -3,7 +3,9 @@
 use crate::app::{App, Tick};
 use crate::hear::{able, get_model, Dictate, Ears};
 use crate::jobs::{Link, Msg};
-use drift_core::hearing::{called, window, Pieces, WAKE};
+use drift_core::hearing::{after_name, called, only_name, window, Cut, Pieces, WAKE};
+use drift_core::i18n::tr;
+use drift_core::{agent, notes};
 use drift_platform::{mic, util};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
@@ -15,6 +17,10 @@ use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_W
 
 /// How long to wait before trying the microphone again.
 const AGAIN: u64 = 60_000;
+/// More samples than anything that is said to it can have.
+const MOST: usize = 16_000 * 60;
+/// How long a call goes on after a request that began it, if nothing more is said.
+const REQUEST: u64 = 120_000;
 /// Whoever was called by mistake leaves soon.
 pub const NOBODY: u64 = 15_000;
 
@@ -50,9 +56,23 @@ impl Wake {
             if stop.load(SeqCst) {
                 return end(&child);
             }
-            for _ in BufReader::new(from).lines().map_while(Result::ok) {
+            let mut from = BufReader::new(from);
+            let mut line = String::new();
+            while from.read_line(&mut line).is_ok_and(|n| n > 0) {
+                // Only the name, or how many samples of what was said with it follow.
+                let what = match line.trim().parse::<usize>() {
+                    Ok(n) => {
+                        let mut b = vec![0; n.min(MOST) * 2];
+                        if from.read_exact(&mut b).is_err() {
+                            break;
+                        }
+                        Msg::Called(b.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect())
+                    }
+                    Err(_) => Msg::Woken(true),
+                };
+                line.clear();
                 if !stop.load(SeqCst) {
-                    link.send(Msg::Woken(true));
+                    link.send(what);
                 }
             }
             if !stop.load(SeqCst) {
@@ -104,12 +124,27 @@ pub fn run(model: &str) -> bool {
         p.set_print_realtime(false);
         p.set_print_special(false);
         p.set_print_timestamps(false);
-        s.full(p, &sound).is_ok() && called(&(0..s.full_n_segments()).filter_map(|i| s.get_segment(i)?.to_str_lossy().ok().map(|t| t.into_owned())).collect::<String>())
+        let ok = s.full(p, &sound).is_ok();
+        let text: String = (0..s.full_n_segments()).filter_map(|i| s.get_segment(i)?.to_str_lossy().ok().map(|t| t.into_owned())).collect();
+        (ok && called(&text)).then_some(text)
     };
     let mut pieces = Pieces::default();
     mic::stream(&AtomicBool::new(false), |part| {
-        let yes = pieces.add(part).is_some_and(|p| heard(&p));
-        !yes || writeln!(std::io::stdout(), "yes").and_then(|_| std::io::stdout().flush()).is_ok()
+        let mut out = std::io::stdout().lock();
+        let told = match pieces.add(part) {
+            Some(Cut::Start(p)) => match heard(&p) {
+                // Whoever goes on talking has said more than the name, and all of it counts.
+                Some(t) if pieces.speaking() || !only_name(p.len()) && after_name(&t).is_some_and(|r| !r.is_empty()) => {
+                    pieces.go_on(p);
+                    Ok(())
+                }
+                Some(_) => writeln!(out, "yes"),
+                None => Ok(()),
+            },
+            Some(Cut::Whole(v)) => writeln!(out, "{}", v.len()).and_then(|_| out.write_all(&v.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<_>>())),
+            None => Ok(()),
+        };
+        told.and_then(|_| out.flush()).is_ok()
     });
     false
 }
@@ -138,6 +173,57 @@ impl App {
         }
         self.listen_for_name();
         self.dirty |= crate::views::topic::PILL;
+    }
+    /// It was called, and something was said with it. That is written down on this computer first: a note stays here.
+    pub fn called(&mut self, sound: Vec<i16>) {
+        if self.wake.is_none() || util::locked() {
+            return;
+        }
+        let names = self.st.tasks.iter().map(|t| self.st.app_name(&t.id)).collect();
+        self.st.dictate = Dictate::Writing;
+        crate::hear::write(&self.link, sound, names);
+        self.listen_for_name();
+        self.dirty |= crate::views::topic::PILL;
+    }
+    pub fn called_for(&mut self, text: Option<String>) {
+        if self.st.dictate == Dictate::Writing && self.take.is_none() {
+            self.st.dictate = Dictate::Off;
+        }
+        self.dirty |= crate::views::topic::PILL;
+        let rest = text.as_deref().map(|t| after_name(t).unwrap_or_default()).unwrap_or_default();
+        if let Some(n) = notes::taken(&rest) {
+            self.note(&n);
+        } else if self.call.is_some() || self.take.is_some() {
+            // The user did not wait for it.
+        } else if notes::opened(&rest) {
+            self.open_notes();
+        } else if agent::swap(&rest).is_some() || !self.st.gemini && !rest.is_empty() {
+            self.talk_request(rest);
+        } else if self.st.gemini {
+            self.call_by_name();
+            if let Some(s) = self.st.call.as_mut().filter(|_| !rest.is_empty()) {
+                (s.greets, s.asks) = (false, Some(rest));
+                self.later(Tick::CallForgotten, REQUEST);
+            }
+        } else {
+            self.dictate();
+        }
+        self.listen_for_name();
+    }
+    /// Write it down, and show that this is done.
+    pub fn note(&mut self, text: &str) -> bool {
+        let ok = crate::brain::note(text);
+        if ok {
+            self.say(tr("Noted"), text);
+        } else {
+            self.say(tr("The note could not be saved"), tr("Is the file with the notes open in a program that locks it?"));
+        }
+        ok
+    }
+    pub fn open_notes(&mut self) {
+        if !crate::brain::open_notes() {
+            self.say(tr("There are no notes yet"), tr("Say: Hey Drift, note, and what you want to remember"));
+        }
     }
     /// `false`: it cannot listen, because there is no microphone or somebody has it alone.
     pub fn woken(&mut self, called: bool) {

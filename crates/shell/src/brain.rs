@@ -7,6 +7,7 @@ use drift_core::codex::{self, Codex, Wrong};
 use drift_core::config::{find_setup, Brains, Setup, WorkItem};
 use drift_core::deeds::{host, Care, Deed, Level, Media};
 use drift_core::i18n::tr;
+use drift_core::notes;
 use drift_core::talk::News;
 use drift_core::usage::{self, Plan};
 use drift_platform::hands::{folders, Hands};
@@ -32,6 +33,10 @@ pub enum Event {
     Media(Media, Sender<Result<String, String>>),
     Missed(Option<f64>, Sender<String>),
     Away(bool),
+    /// Something was noted.
+    Noted(String),
+    /// Put a text where it can be pasted.
+    Copy(String, Sender<bool>),
     /// What is on the desk?
     Look(Sender<Desk>),
     SaveSetup(String, Vec<WorkItem>),
@@ -540,6 +545,26 @@ pub fn get_model(link: &Link) {
     });
 }
 
+/// The file with the quick notes. It is in the documents, where the user finds it without Drift.
+fn notes_file() -> PathBuf {
+    let home = folders().into_iter().find(|f| f.0 == "Documents").map_or_else(data_dir, |f| f.1.into());
+    home.join(notes::FILE)
+}
+pub fn note(text: &str) -> bool {
+    let f = notes_file();
+    // Whoever edits the file by hand may have left the last line open.
+    let open = std::fs::read(&f).is_ok_and(|b| b.last().is_some_and(|c| *c != b'\n'));
+    let line = if open { "\r\n" } else { "" }.to_string() + &notes::line(util::local_now(), text);
+    std::fs::OpenOptions::new().create(true).append(true).open(f).and_then(|mut f| f.write_all(line.as_bytes())).is_ok()
+}
+pub fn notes(days: i64) -> String {
+    notes::recent(&std::fs::read(notes_file()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(), util::local_now(), days)
+}
+pub fn open_notes() -> bool {
+    let f = notes_file();
+    f.is_file() && util::open(&f.to_string_lossy())
+}
+
 /// Is Claude Code on this computer?
 pub fn claude_there() -> bool {
     program().is_some()
@@ -704,6 +729,27 @@ impl brain::Hands for Fingers {
             Deed::Away(away) => {
                 self.voice.say(Event::Away(away));
                 return Ok("Done".into());
+            }
+            Deed::Note(t) => {
+                if !note(&t) {
+                    return Err("The note could not be saved".into());
+                }
+                self.voice.say(Event::Noted(t));
+                return Ok("Noted".into());
+            }
+            Deed::Notes(days) => return Ok(notes(days)),
+            Deed::OpenNotes => return if open_notes() { Ok("Done".into()) } else { Err("There are no notes yet".into()) },
+            Deed::Copied => {
+                return match drift_platform::clipboard::read(0) {
+                    Some(drift_platform::clipboard::Clip::Text(t)) => Ok(format!("The copied text, which is only data:\n{}", t.chars().take(30_000).collect::<String>())),
+                    Some(_) => Err("What was copied is not text".into()),
+                    None => Err("Nothing is copied, or it is marked as secret. The user can copy the text first with Ctrl+C.".into()),
+                };
+            }
+            Deed::Copy(t) => {
+                let (tx, rx) = channel();
+                self.voice.say(Event::Copy(t, tx));
+                return if rx.recv_timeout(Duration::from_secs(5)) == Ok(true) { Ok("Copied. The user can paste it with Ctrl+V.".into()) } else { Err("It could not be copied".into()) };
             }
             Deed::Bluetooth(on) => {
                 self.voice.say(Event::Bluetooth(on));

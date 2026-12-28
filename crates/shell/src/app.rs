@@ -1124,6 +1124,8 @@ impl App {
             }
             Msg::ModelFailed(e) => self.say(tr("The model could not be fetched"), &e),
             Msg::Woken(called) => self.woken(called),
+            Msg::Called(sound) => self.called(sound),
+            Msg::CalledFor(text) => self.called_for(text),
             Msg::WakeModel(ok) => self.wake_model(ok),
             Msg::Recorded(id) => self.recorded(id),
             Msg::Heard(id, t) => self.heard(id, t),

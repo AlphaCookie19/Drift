@@ -47,6 +47,8 @@ pub struct Shown {
     own: String,
     /// It was called by its name, so it says that it is there.
     pub greets: bool,
+    /// What the user has said together with its name.
+    pub asks: Option<String>,
     /// The next words of the user begin something new.
     over: bool,
 }
@@ -303,6 +305,10 @@ impl App {
                 Heard::Ready => {
                     s.on = true;
                     self.call_log = "connected".into();
+                    if let Some(t) = s.asks.take() {
+                        add(&mut s.said, &t);
+                        c.send(live::first(&t));
+                    }
                     if std::mem::take(&mut s.greets) {
                         c.send(live::tell("The user has just called you by saying Hey Drift. Say only that you are there, in one to three words, such as Yes? or I'm here."));
                     }
@@ -368,6 +374,14 @@ impl App {
                         self.call_mute();
                     }
                 }
+                Heard::Note(w, text) => {
+                    let ok = !text.is_empty() && crate::brain::note(&text);
+                    c.send(live::result(&w, if ok { "Saved. Say only: Noted." } else { "It could not be saved. Tell the user." }));
+                    if ok {
+                        self.say(tr("Noted"), &text);
+                    }
+                }
+                Heard::Notes(w, days) => c.send(live::result(&w, &crate::brain::notes(days))),
                 // It may still be saying goodbye.
                 Heard::End => self.later(Tick::CallForgotten, 2500),
                 Heard::Cancelled(ids) => {

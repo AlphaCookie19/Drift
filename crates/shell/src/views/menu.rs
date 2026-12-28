@@ -132,7 +132,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v
         }
         Menu::Brain => {
-            let mut v = vec![i(g::EDIT, tr("Type to Drift"), Act::Open(What::Talk)), None];
+            let mut v = vec![i(g::EDIT, tr("Type to Drift"), Act::Open(What::Talk)), i(g::TODO, tr("My notes"), Act::OpenNotes), None];
             let used = st.cfg.ai.brain;
             for b in [Brains::Claude, Brains::ChatGpt, Brains::Google, Brains::DeepSeek, Brains::Ollama].into_iter().filter(|b| *b == used || st.ready(*b)) {
                 let name = if b == Brains::Ollama { tr("Offline") } else { crate::brain::name(b) };

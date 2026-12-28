@@ -184,6 +184,11 @@ impl Hands {
             | Deed::Media(_)
             | Deed::Missed(_)
             | Deed::Away(_)
+            | Deed::Note(_)
+            | Deed::Notes(_)
+            | Deed::OpenNotes
+            | Deed::Copied
+            | Deed::Copy(_)
             | Deed::Timer(..)
             | Deed::StopTimer
             | Deed::Remind(..)
@@ -362,6 +367,11 @@ impl Hands {
             Deed::Media(_)
             | Deed::Missed(_)
             | Deed::Away(_)
+            | Deed::Note(_)
+            | Deed::Notes(_)
+            | Deed::OpenNotes
+            | Deed::Copied
+            | Deed::Copy(_)
             | Deed::Timer(..)
             | Deed::StopTimer
             | Deed::Remind(..)
