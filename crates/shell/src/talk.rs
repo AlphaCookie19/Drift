@@ -111,6 +111,9 @@ impl App {
             let decided = t.reply(&text);
             return self.talk_decided(decided);
         }
+        if let Some(b) = drift_core::agent::swap(&text) {
+            return self.swap_brain(text, b);
+        }
         // Whoever changes their mind does not want the first thing done as well.
         if self.st.talk.as_ref().is_some_and(Talk::busy) {
             self.brain = None;
@@ -347,12 +350,32 @@ pub fn model(st: &State) -> String {
 /// Who does the work, and what each of them needs for it.
 impl App {
     pub fn use_brain(&mut self, b: Brains) {
+        if self.st.cfg.ai.brain == b {
+            return;
+        }
         self.st.model = None;
         self.set(|c| c.ai.brain = b);
         if b == Brains::Ollama {
             crate::brain::models(&self.link);
         }
         self.dirty |= topic::ALL;
+    }
+    /// The user said or typed who shall do the work from now on.
+    fn swap_brain(&mut self, said: String, b: Brains) {
+        let name = if b == Brains::Ollama { tr("Offline") } else { crate::brain::name(b) };
+        let ready = self.st.ready(b);
+        let answer = if ready { tr("{} does the work now.") } else { tr("{} is not set up yet. You can do that in Settings, AI.") };
+        self.brain = None;
+        let mut t = Talk::default();
+        t.request(said);
+        t.phase = Phase::Done(answer.replace("{}", name));
+        self.st.talk = Some(t);
+        if ready {
+            self.use_brain(b);
+        }
+        self.talk_changed();
+        self.call_task();
+        self.talk_asks();
     }
     pub fn look_codex(&mut self) {
         self.st.codex = crate::brain::codex_state();

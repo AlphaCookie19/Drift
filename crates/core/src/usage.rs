@@ -106,7 +106,7 @@ pub fn gemini_one_more(kept: &str, now: i64) -> String {
 pub fn ollama(now: i64) -> Plan {
     Plan { id: "ollama".into(), name: "Ollama".into(), maker: "Ollama".into(), seen: now, says: Says::Free, ..Default::default() }
 }
-fn maker(b: Brains) -> &'static str {
+pub fn maker(b: Brains) -> &'static str {
     match b {
         Brains::Claude => "Claude",
         Brains::ChatGpt => "ChatGPT",

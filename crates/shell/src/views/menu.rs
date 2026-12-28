@@ -1,8 +1,10 @@
 //! Right-click menus.
+use super::bar::utc;
 use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use drift_compose::painter::Shared;
+use drift_core::config::Brains;
 use drift_core::i18n::tr;
 use drift_core::rect;
 use drift_core::removal::{self, Remove};
@@ -13,6 +15,8 @@ struct Item {
     label: String,
     act: Act,
     bad: bool,
+    /// The sign of an AI in place of an icon, and whether it is the one in use.
+    sign: Option<(Brains, bool)>,
 }
 const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
@@ -30,8 +34,8 @@ pub fn question(st: &State, id: &str) -> String {
     tr("Uninstall {}?").replace("{}", &name)
 }
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, sign: None });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, sign: None });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -80,11 +84,11 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
+            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, sign: None };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::Quit => {
-            let first = Item { glyph: QUESTION, label: tr("Are you sure you want to quit Drift?").into(), act: Act::None, bad: false };
+            let first = Item { glyph: QUESTION, label: tr("Are you sure you want to quit Drift?").into(), act: Act::None, bad: false, sign: None };
             vec![Some(first), None, bad(g::SIGN_OUT, tr("Quit"), Act::Quit), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
@@ -125,6 +129,23 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             };
             let mut v = vec![line("", tr("Off"))];
             v.extend(drift_core::zones::ALL.iter().map(|z| line(z.key, z.name)));
+            v
+        }
+        Menu::Brain => {
+            let mut v = vec![i(g::EDIT, tr("Type to Drift"), Act::Open(What::Talk)), None];
+            let used = st.cfg.ai.brain;
+            for b in [Brains::Claude, Brains::ChatGpt, Brains::Google, Brains::DeepSeek, Brains::Ollama].into_iter().filter(|b| *b == used || st.ready(*b)) {
+                let name = if b == Brains::Ollama { tr("Offline") } else { crate::brain::name(b) };
+                // What is left helps to choose, as far as it is known.
+                let left = st.accounts.iter().find(|p| p.maker == drift_core::usage::maker(b)).map(|p| match p.main(st.cfg.ai.number, utc(st)) {
+                    Some(w) => super::bar::limit(&st.cfg.ai, w.used),
+                    None => super::bar::says(st, p),
+                });
+                let label = left.filter(|l| !l.is_empty()).map_or(name.to_string(), |l| format!("{name}  ·  {l}"));
+                v.push(Some(Item { glyph: NONE, label, act: Act::Use(b), bad: false, sign: Some((b, b == used)) }));
+            }
+            v.push(None);
+            v.push(i(g::SETTINGS, tr("Set up another one"), Act::Open(What::Settings(Page::Ai))));
             v
         }
         Menu::Power => vec![
@@ -177,7 +198,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let v = items(st, ctx.monitor, m);
     let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
     let w = w.fold(120.0, f32::max).min(320.0);
-    (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
+    let check = if *m == Menu::Brain { 26.0 } else { 0.0 };
+    (w.ceil() + 68.0 + check, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
 }
 
 pub fn draw(ui: &mut Ui, m: &Menu) {
@@ -198,6 +220,12 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         let mut q = r.inset(11.0, 0.0);
         let col = if i.bad { c.bad } else { c.text };
         let place = q.cut_left(16.0);
+        if let Some((b, used)) = i.sign {
+            brain_sign(ui.p, b, place.center(19.0, 19.0));
+            if used {
+                ui.p.icon(g::CHECK, q.cut_right(16.0), 13.0, c.accent);
+            }
+        }
         if i.glyph != NONE {
             ui.p.icon(i.glyph, place, 14.0, if i.bad { c.bad } else { c.dim });
         }

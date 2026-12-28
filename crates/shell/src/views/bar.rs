@@ -1071,7 +1071,8 @@ fn talk(f: &mut Flow, st: &State) {
     f.add(24.0, |ui, r| {
         let name = crate::talk::model(st);
         brain_sign(ui.p, st.cfg.ai.brain, r.center(20.0, 20.0));
-        ui.spot(r.center(24.0, 30.0), &name, 12.0, see()).tip = Some(name.clone());
+        let s = ui.spot(r.center(24.0, 30.0), &name, 12.0, Act::Open(What::Menu(Menu::Brain)));
+        (s.alt, s.tip) = (see(), Some(name.clone()));
     });
     f.gap(5.0);
     let busy = st.talk.as_ref().is_some_and(|t| t.busy());

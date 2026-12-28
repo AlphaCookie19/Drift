@@ -133,7 +133,7 @@ impl Voice {
         }
         self.say(Event::Failed(match brain::trouble(why) {
             Trouble::SignIn => tr("Claude Code is not signed in. Open a terminal, type claude, and sign in there.").into(),
-            Trouble::Limit => tr("Claude has reached its limit for now. The bars next to it show when it starts again.").into(),
+            Trouble::Limit => tr("Claude has reached its limit for now. Say or type “switch to” and another AI, or click its sign on the bar.").into(),
             Trouble::Old => tr("This Claude Code is too old. Open a terminal and type: claude update").into(),
             Trouble::Other if why.trim().is_empty() => tr("Claude stopped without saying why. Try again.").into(),
             Trouble::Other => why.trim().chars().take(300).collect(),
@@ -259,7 +259,7 @@ fn refused(who: Brains, code: u32, answer: &str) -> String {
         (T::NoTools, _) => tr("This model can only chat, not use the computer. Choose another one in Settings, AI.").into(),
         (T::Key, _) => format!("{}: {}", name(who), tr("The key was refused. Paste it again in Settings, AI.")),
         (T::Money, _) => format!("{}: {}", name(who), tr("The credit is used up.")),
-        (T::Limit, Brains::Google) => tr("The free limit of Google is used up for now. Try again later, or choose another AI in Settings.").into(),
+        (T::Limit, Brains::Google) => tr("The free limit of Google is used up for now. Say or type “switch to” and another AI, or click its sign on the bar.").into(),
         (T::Limit, _) => format!("{}: {}", name(who), tr("Too many requests at once. Try again in a minute.")),
         (T::Other, _) if code == 0 => format!("{}: {}", name(who), tr("There is no connection to it. Are you online?")),
         (T::Other, _) => format!("{}: {} ({code})", name(who), if why.is_empty() { tr("It did not work. Try again.").into() } else { why.chars().take(250).collect::<String>() }),
@@ -344,7 +344,7 @@ fn codex_start(keep: impl FnOnce(Child)) -> Result<Pipes, Wrong> {
 fn codex_says(w: Wrong) -> String {
     match w {
         Wrong::SignIn => tr("ChatGPT is not signed in. Press Sign in under Settings, AI.").into(),
-        Wrong::Limit => tr("ChatGPT has reached its limit for now. Try again later, or choose another AI in Settings.").into(),
+        Wrong::Limit => tr("ChatGPT has reached its limit for now. Say or type “switch to” and another AI, or click its sign on the bar.").into(),
         Wrong::Old => tr("This Codex is too old or too new for Drift. Install it again as shown in Settings, AI.").into(),
         Wrong::Other(t) if t.trim().is_empty() => tr("ChatGPT stopped without saying why. Try again.").into(),
         Wrong::Other(t) => format!("ChatGPT: {}", t.trim().chars().take(300).collect::<String>()),
@@ -534,6 +534,11 @@ pub fn get_model(link: &Link) {
         link.send(Msg::ModelComes(None));
         link.send(Msg::Models(look()));
     });
+}
+
+/// Is Claude Code on this computer?
+pub fn claude_there() -> bool {
+    program().is_some()
 }
 
 struct Fingers {

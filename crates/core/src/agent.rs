@@ -186,6 +186,72 @@ pub fn pulled(line: &str) -> Result<Option<f32>, String> {
     }
     Ok(v["total"].as_f64().filter(|t| *t > 1e8).map(|t| (v["completed"].as_f64().unwrap_or(0.0) / t) as f32))
 }
+/// “Switch to DeepSeek”: who shall do the work from now on. It is understood here, because whoever does it now may have run
+/// out. Anything more in it, such as something to do or an app, is a request like any other.
+pub fn swap(said: &str) -> Option<Brains> {
+    let said = said.to_lowercase().replace(['\'', '’'], "").replace("chat gpt", "chatgpt").replace("deep seek", "deepseek").replace("open ai", "openai");
+    const VERBS: [&str; 6] = ["switch", "swap", "change", "shift", "move", "use"];
+    const REST: [&str; 38] = [
+        "to",
+        "the",
+        "ai",
+        "brain",
+        "model",
+        "mode",
+        "over",
+        "back",
+        "please",
+        "now",
+        "for",
+        "this",
+        "work",
+        "me",
+        "my",
+        "can",
+        "could",
+        "you",
+        "lets",
+        "let",
+        "us",
+        "i",
+        "want",
+        "just",
+        "from",
+        "assistant",
+        "instead",
+        "drift",
+        "of",
+        "with",
+        "it",
+        "on",
+        "a",
+        "that",
+        "does",
+        "who",
+        "and",
+        "ok",
+    ];
+    let (mut verb, mut to) = (false, None);
+    for w in said.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        let who = match w {
+            // What the ear makes of it.
+            "claude" | "cloud" | "claud" => Some(Brains::Claude),
+            "chatgpt" | "gpt" | "openai" => Some(Brains::ChatGpt),
+            "gemini" => Some(Brains::Google),
+            "deepseek" => Some(Brains::DeepSeek),
+            "ollama" | "olama" | "offline" | "local" => Some(Brains::Ollama),
+            _ => None,
+        };
+        match who {
+            // From one to the other: the last one counts.
+            Some(b) => to = Some(b),
+            None if VERBS.contains(&w) => verb = true,
+            None if REST.contains(&w) => {}
+            None => return None,
+        }
+    }
+    to.filter(|_| verb)
+}
 /// The models Ollama has, from its list.
 pub fn local_models(answer: &str) -> Vec<String> {
     let v: Value = serde_json::from_str(answer).unwrap_or_default();
@@ -256,6 +322,22 @@ mod tests {
         assert_eq!(pulled(r#"{"status": "pulling", "total": 200000000, "completed": 50000000}"#), Ok(Some(0.25)));
         assert_eq!((pulled(r#"{"status": "success"}"#), pulled(r#"{"error": "no"}"#)), (Ok(None), Err("no".into())));
         assert_eq!(local_models(r#"{"models": [{"name": "qwen3.5:9b"}, {"name": "nomic-embed-text"}]}"#), ["qwen3.5:9b"]);
+    }
+    #[test]
+    fn who_does_the_work_can_be_changed_by_word() {
+        for (said, to) in [
+            ("Switch to DeepSeek.", Brains::DeepSeek),
+            ("switch from Claude to deep seek", Brains::DeepSeek),
+            ("Can you change the AI back to Cloud?", Brains::Claude),
+            ("Use Chat GPT instead, please", Brains::ChatGpt),
+            ("Let’s use Gemini for now", Brains::Google),
+            ("Switch to offline mode", Brains::Ollama),
+        ] {
+            assert_eq!(swap(said), Some(to), "{said}");
+        }
+        for said in ["Switch to Edge", "Switch to the Claude window", "Open Claude", "Use Claude to open YouTube", "What is DeepSeek?", "Claude", "switch", "Go offline", "Change the volume", ""] {
+            assert_eq!(swap(said), None, "{said}");
+        }
     }
     #[test]
     fn long_conversations_are_shortened() {

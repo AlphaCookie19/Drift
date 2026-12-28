@@ -74,6 +74,8 @@ pub enum Menu {
     Language,
     /// Of the second clock.
     Zone,
+    /// Who does the work.
+    Brain,
     /// Really?
     Quit,
     Stash(u64),
@@ -453,6 +455,8 @@ pub struct State {
     /// Is Codex there, and signed in?
     pub codex: (bool, bool),
     pub signing: bool,
+    /// Is Claude Code there?
+    pub claude_code: bool,
     /// What Ollama has, once it was asked, and how far a download is.
     pub models: Option<crate::brain::Models>,
     pub pulling: Option<f32>,
@@ -605,6 +609,7 @@ impl State {
             deepseek: os::secret::there("deepseek"),
             codex: crate::brain::codex_state(),
             signing: false,
+            claude_code: crate::brain::claude_there(),
             models: None,
             pulling: None,
             counts: HashMap::new(),
@@ -682,6 +687,17 @@ impl State {
         let under = |a: &str| id.strip_prefix(a).is_some_and(|r| r.starts_with('.'));
         let app = self.apps.iter().find(|a| a.id == *id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
         app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).clone()
+    }
+    /// Has everything been set up for this one?
+    pub fn ready(&self, b: drift_core::config::Brains) -> bool {
+        use drift_core::config::Brains::*;
+        match b {
+            Claude => self.claude_code,
+            ChatGpt => self.codex == (true, true),
+            Google => self.gemini,
+            DeepSeek => self.deepseek,
+            Ollama => !self.cfg.ai.local_model.is_empty(),
+        }
     }
     pub fn app_name(&self, id: &str) -> String {
         if let Some(a) = self.app(id) {

@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates.
 What changed in Smooth before Drift began is in [docs/SMOOTH-CHANGELOG.md](docs/SMOOTH-CHANGELOG.md).
 
+## 0.10.4
+
+### New
+
+- A click on the sign of the AI next to the microphone opens a small list to switch to another one, with what is left of each. Or say or type “switch to DeepSeek”, which also works when the one in use has run out. “Type to Drift” is in the same list.
+
 ## 0.10.3
 
 ### Better
