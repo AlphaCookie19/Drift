@@ -3,10 +3,11 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates.
 What changed in Smooth before Drift began is in [docs/SMOOTH-CHANGELOG.md](docs/SMOOTH-CHANGELOG.md).
 
-## 0.10.2
+## 0.10.3
 
 ### Better
 
+- The AI limits on the bar are those of the AI that does the work, each in its own way: the session and the week for Claude and ChatGPT, the credit that is left for DeepSeek, the requests of today for Gemini, and no limit for the one on your own computer. A click shows the others. Settings, AI, Accounts can keep any of them on the bar.
 - The small sign next to the microphone shows which AI does the work: the sun for Claude, GPT for ChatGPT, G for Gemini, DS for DeepSeek, and a screen for the one on your own computer.
 
 ## 0.10.1

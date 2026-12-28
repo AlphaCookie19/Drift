@@ -237,6 +237,10 @@ impl App {
                 News::Answer(why)
             }
         };
+        if matches!(news, News::Answer(_)) {
+            // It cost something.
+            self.after(Tick::Limits, 1500);
+        }
         if self.st.talk.as_mut().is_some_and(|t| t.hear(news)) {
             self.talk_changed();
             self.call_task();

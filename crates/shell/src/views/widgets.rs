@@ -5,7 +5,7 @@ use crate::ui::*;
 use drift_core::config::{Count, Island, Seat};
 use drift_core::date::{Date, DAY};
 use drift_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
-use drift_core::usage::{seats, Plan, Window};
+use drift_core::usage::{seats, Plan, Says, Window};
 use drift_core::{rect, Rect};
 use drift_platform::media::{Button, Cmd, Player};
 use drift_platform::wins::Win;
@@ -273,7 +273,7 @@ fn trouble(p: &Plan, now: i64) -> Option<String> {
     soon.min_by_key(|s| s.0).map(|(s, w)| format!("{}: {}", window_name(w), tr("at this pace runs out in {}").replace("{}", &span(s))))
 }
 fn plan_height(p: &Plan, now: i64) -> f32 {
-    let lines = trouble(p, now).is_some() as u8 + (p.spare > 0) as u8;
+    let lines = trouble(p, now).is_some() as u8 + (p.spare > 0) as u8 + (p.says != Says::Limits) as u8;
     26.0 + HEAD + p.windows.len() as f32 * LIMIT + lines as f32 * LINE + 10.0
 }
 fn plans_height(st: &State) -> f32 {
@@ -347,6 +347,15 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
             let x = bar.x + bar.w * st.cfg.ai.shown(g);
             ui.p.fill(rect(x.clamp(bar.x + 1.0, bar.right() - 3.0), bar.y - 2.0, 2.0, 11.0), 1.0, c.text.alpha(0.55));
         }
+    }
+    if p.says != Says::Limits {
+        let mut l = q.cut_top(LINE);
+        if let Says::Today(_, over) = p.says {
+            let when = tr("resets in {}").replace("{}", &span((over - now).max(0)));
+            let w = ui.p.measure(&when, 12.0, 400) + 6.0;
+            ui.right(&when, l.cut_right(w), 12.0, 400, c.faint);
+        }
+        ui.text(&super::bar::says(st, p), l, 13.0, 600, super::bar::says_color(&c, p).unwrap_or(c.text));
     }
     if let Some(t) = trouble(p, now) {
         ui.text(&t, q.cut_top(LINE), 12.0, 400, c.warn);

@@ -9,7 +9,7 @@ use drift_core::config::{Ai, Count, Detail, DiskShows, Island};
 use drift_core::date::{countdown, minutes, Date};
 use drift_core::feeds::Sky;
 use drift_core::i18n::{plural, span, tr, weekday_short};
-use drift_core::usage::{left, Left};
+use drift_core::usage::{left, money, tank, Left, Says};
 use drift_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
@@ -105,7 +105,8 @@ fn detail(st: &State, i: Island) -> String {
         Island::Ai => {
             let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
-            what + &all.join(", ")
+            let told = told(st).map(|p| format!("{} {}", p.name, says(st, p)));
+            told.chain([what + &all.join(", ")]).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         _ => String::new(),
@@ -158,6 +159,30 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
 fn on_bar(st: &State) -> impl Iterator<Item = (&drift_core::usage::Plan, drift_core::usage::Window)> {
     let seats = drift_core::usage::seats(&st.cfg.ai, &st.accounts);
     st.accounts.iter().zip(seats).filter(|x| x.1 == drift_core::config::Seat::Bar).filter_map(|(p, _)| Some((p, p.main(st.cfg.ai.number, utc(st))?)))
+}
+
+/// Those on the bar that have no limits to draw, but something to say.
+fn told(st: &State) -> impl Iterator<Item = &drift_core::usage::Plan> {
+    let seats = drift_core::usage::seats(&st.cfg.ai, &st.accounts);
+    st.accounts.iter().zip(seats).filter(|x| x.1 == drift_core::config::Seat::Bar && x.0.says != Says::Limits).map(|x| x.0)
+}
+/// What is left, in words, for those without limits.
+pub fn says(st: &State, p: &drift_core::usage::Plan) -> String {
+    match &p.says {
+        Says::Limits => String::new(),
+        Says::Money(v, currency) => tr("{} left").replace("{}", &money(*v, currency)),
+        // The day of the service may have ended since it was looked at.
+        Says::Today(_, over) if utc(st) >= *over => plural(0, "request today", "requests today"),
+        Says::Today(n, _) => plural(*n as u64, "request today", "requests today"),
+        Says::Free => tr("No limit").into(),
+    }
+}
+/// Its colour when there is little of it.
+pub fn says_color(c: &Palette, p: &drift_core::usage::Plan) -> Option<Color> {
+    match &p.says {
+        Says::Money(v, currency) => low_color(c, tank(*v, currency)),
+        _ => None,
+    }
 }
 
 pub fn percent(v: f32) -> String {
@@ -440,6 +465,17 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Ai => {
             let mut any = false;
             let cfg = &st.cfg.ai;
+            for p in told(st) {
+                let low = says_color(&c, p);
+                f.icon(g::SPEED, 15.0, low.unwrap_or(c.accent));
+                f.gap(9.0);
+                f.text(&says(st, p), 12.5, 600, low.unwrap_or(c.text));
+                f.gap(9.0);
+                any = true;
+            }
+            if std::mem::take(&mut any) && on_bar(st).next().is_none() {
+                return;
+            }
             if cfg.detail == Detail::Bars && on_bar(st).next().is_some() {
                 // The worst of all its limits, even one there is no room for.
                 let worst = on_bar(st).flat_map(|(p, w)| p.both(utc(st)).into_iter().chain([w])).map(|w| w.used / 100.0).fold(0.0, f32::max);

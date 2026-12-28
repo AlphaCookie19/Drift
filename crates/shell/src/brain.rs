@@ -8,13 +8,14 @@ use drift_core::config::{find_setup, Brains, Setup, WorkItem};
 use drift_core::deeds::{host, Care, Deed, Level, Media};
 use drift_core::i18n::tr;
 use drift_core::talk::News;
+use drift_core::usage::{self, Plan};
 use drift_platform::hands::{folders, Hands};
 use drift_platform::util::{self, data_dir, thread};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -283,7 +284,13 @@ fn run_other(voice: Voice, user: String, model: String, lines: Receiver<Option<S
     for text in lines {
         let Some(text) = text else { break };
         let post = |body: &str| match drift_platform::web::post(url, key.as_deref(), body, |_| true) {
-            (200, t) => Ok(t),
+            (200, t) => {
+                SPENT.store(true, SeqCst);
+                if who == Brains::Google {
+                    count_gemini();
+                }
+                Ok(t)
+            }
             (code, t) => Err(refused(who, code, &t)),
         };
         a.ask(&text, post, &mut fingers, || voice.alive());
@@ -367,16 +374,96 @@ fn run_codex(voice: Voice, user: String, lines: Receiver<Option<String>>, heard:
         }
     };
     voice.say(Event::Model(c.model.clone()));
+    // How much is left is nice to know, and no reason to stop when it does not say.
+    let _ = c.look();
+    keep_limits(&mut c);
     let mut fingers = Fingers { voice: voice.clone(), hands: Hands::default(), heard, begun: vec![] };
     for text in lines {
         let Some(text) = text else { break };
         let said = c.ask(&text, &mut fingers);
+        keep_limits(&mut c);
         if !voice.alive() {
             break;
         }
         brain::Hands::answer(&mut fingers, said.map_err(codex_says));
     }
     end(&voice);
+}
+/// Something was paid for since the credit was looked at.
+static SPENT: AtomicBool = AtomicBool::new(true);
+
+fn chatgpt_file() -> PathBuf {
+    data_dir().join("chatgpt-limits.json")
+}
+fn gemini_file() -> PathBuf {
+    data_dir().join("gemini-today.txt")
+}
+fn keep_limits(c: &mut Pipes) {
+    if let Some(l) = &c.limits {
+        let _ = std::fs::write(chatgpt_file(), l.to_string());
+    }
+}
+fn count_gemini() {
+    let kept = std::fs::read_to_string(gemini_file()).unwrap_or_default();
+    let _ = std::fs::write(gemini_file(), usage::gemini_one_more(&kept, util::now()));
+}
+/// What is left at those that have to be asked. The one in use is asked more often, and nobody the user has not set up.
+pub fn left(used: Brains) -> Vec<Plan> {
+    let now = util::now();
+    let mut out = vec![];
+    if codex_state().1 {
+        let age = |p: PathBuf| Some(now - p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64);
+        // Requests tell it too, so this is only for when there were none for a while.
+        static ASKED: AtomicI64 = AtomicI64::new(0);
+        if used == Brains::ChatGpt && age(chatgpt_file()).is_none_or(|a| a > 1800) && now - ASKED.swap(now, SeqCst) > 600 {
+            ask_chatgpt();
+        }
+        let text = std::fs::read_to_string(chatgpt_file()).unwrap_or_default();
+        out.extend(serde_json::from_str(&text).ok().and_then(|v| usage::chatgpt(&v, now - age(chatgpt_file())?)));
+    }
+    if used == Brains::Google {
+        out.push(usage::gemini(&std::fs::read_to_string(gemini_file()).unwrap_or_default(), now));
+    }
+    if let Some(key) = key_name(Brains::DeepSeek).and_then(drift_platform::secret::get) {
+        static KEPT: Mutex<Option<(i64, Option<Plan>)>> = Mutex::new(None);
+        let mut kept = KEPT.lock().unwrap();
+        let old = kept.as_ref().is_none_or(|k| now - k.0 >= if used == Brains::DeepSeek { 300 } else { 1800 });
+        if old || used == Brains::DeepSeek && SPENT.swap(false, SeqCst) {
+            let plan = match drift_platform::web::post("https://api.deepseek.com/user/balance", Some(&key), "", |_| true) {
+                (200, t) => usage::deepseek(&t, now),
+                // Without a connection the last one is still the best there is.
+                (0, _) => kept.take().and_then(|k| k.1),
+                _ => None,
+            };
+            *kept = Some((now, plan));
+        }
+        out.extend(kept.as_ref().and_then(|k| k.1.clone()));
+    }
+    if used == Brains::Ollama {
+        out.push(usage::ollama(now));
+    }
+    out
+}
+fn ask_chatgpt() {
+    let child = Arc::new(Mutex::new(None));
+    let (late, over) = (child.clone(), Arc::new(AtomicBool::new(false)));
+    let o = over.clone();
+    thread("codex-late", move || {
+        std::thread::sleep(Duration::from_secs(30));
+        if let Some(c) = late.lock().unwrap().as_mut().filter(|_: &&mut Child| !o.load(SeqCst)) {
+            let _ = c.kill();
+        }
+    });
+    if let Ok(mut c) = codex_start(|c| *child.lock().unwrap() = Some(c)) {
+        let _ = c.look();
+        keep_limits(&mut c);
+    }
+    over.store(true, SeqCst);
+    let ended = child.lock().unwrap().take();
+    if let Some(mut c) = ended {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
 }
 /// Let the user sign in with ChatGPT in the browser. Only when they ask for it.
 pub fn codex_sign_in(link: &Link) {
@@ -409,6 +496,7 @@ pub fn codex_sign_in(link: &Link) {
 /// Forget the login that is kept for Drift.
 pub fn codex_sign_out() {
     let _ = std::fs::remove_file(codex_home().join("auth.json"));
+    let _ = std::fs::remove_file(chatgpt_file());
 }
 
 /// What Ollama has here. `None`: it does not run.

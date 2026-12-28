@@ -27,6 +27,8 @@ fn it_uses_our_tools() {
     let mut p = Command::new(std::env::var("DRIFT_CODEX").unwrap()).args(ARGUMENTS).args(["-c", &provider]).env("CODEX_HOME", &home).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut c = Codex::new(BufReader::new(p.stdout.take().unwrap()), p.stdin.take().unwrap()).unwrap();
     c.begin("You are Drift.", &home.to_string_lossy(), Some("standin")).unwrap();
+    // Without a login it says no, and goes on.
+    println!("{:?}", c.look());
     let mut h = Pretend::default();
     let said = c.ask("Open Spotify", &mut h);
     println!("{} {said:?} {:?}", c.model, h.0);

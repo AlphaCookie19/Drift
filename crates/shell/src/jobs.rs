@@ -456,6 +456,7 @@ pub fn limits(link: &Link, cfg: &drift_core::config::Ai) {
             found.own.push(own.len());
             all.extend(own);
         }
+        all.extend(crate::brain::left(cfg.brain));
         all = usage::merge(all);
         // Claude and Codex first, accounts of one service together.
         let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();

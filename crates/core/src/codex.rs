@@ -23,10 +23,12 @@ pub struct Codex<R, W> {
     asked: i64,
     thread: String,
     pub model: String,
+    /// The newest limits it told of.
+    pub limits: Option<Value>,
 }
 impl<R: BufRead, W: Write> Codex<R, W> {
     pub fn new(from: R, to: W) -> Done<Self> {
-        let mut c = Codex { from, to, asked: 0, thread: String::new(), model: String::new() };
+        let mut c = Codex { from, to, asked: 0, thread: String::new(), model: String::new(), limits: None };
         c.ask_for("initialize", json!({"clientInfo": {"name": "drift", "title": "Drift", "version": env!("CARGO_PKG_VERSION")}, "capabilities": {"experimentalApi": true}}))?;
         c.write(json!({"method": "initialized"}))?;
         Ok(c)
@@ -41,6 +43,15 @@ impl<R: BufRead, W: Write> Codex<R, W> {
                 return Err(gone());
             }
             if let Ok(v) = serde_json::from_slice::<Value>(&line) {
+                let l = &v["params"]["rateLimits"];
+                // Between two real ones it also says nothing at all.
+                if v["method"] == "account/rateLimits/updated" && (l["primary"].is_object() || l["secondary"].is_object()) {
+                    // It leaves out what has not changed.
+                    let kept = self.limits.get_or_insert_with(|| json!({}));
+                    for k in ["primary", "secondary"].into_iter().filter(|k| l[*k].is_object()) {
+                        kept[k] = l[k].clone();
+                    }
+                }
                 return Ok(v);
             }
         }
@@ -84,6 +95,12 @@ impl<R: BufRead, W: Write> Codex<R, W> {
             }
             self.refuse(&m)?;
         }
+    }
+    /// Ask how much of the plan is left.
+    pub fn look(&mut self) -> Done<()> {
+        let l = self.ask_for("account/rateLimits/read", json!({}))?["rateLimits"].take();
+        self.limits = l.is_object().then_some(l);
+        Ok(())
     }
     /// Begin a conversation.
     pub fn begin(&mut self, rules: &str, folder: &str, provider: Option<&str>) -> Done<()> {
@@ -180,6 +197,8 @@ mod tests {
             json!({"method": "item/commandExecution/requestApproval", "id": 0, "params": {"command": "del"}}),
             json!({"method": "item/tool/call", "id": 1, "params": {"tool": "open_app", "arguments": {"name": "Spotify"}}}),
             json!({"method": "item/tool/call", "id": 2, "params": {"tool": "format_disk", "arguments": {}}}),
+            json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {"primary": {"usedPercent": 7}}}}),
+            json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {"primary": null}}}),
             json!({"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "**Spotify** is open."}}}),
             json!({"method": "turn/completed", "params": {"turn": {"status": "completed"}}}),
         ];
@@ -187,6 +206,7 @@ mod tests {
         let mut c = Codex::new(from(&lines), &mut out).unwrap();
         c.begin("rules", "C:\\x", None).unwrap();
         assert_eq!((c.ask("open Spotify", &mut hands), c.model.as_str()), (Ok("Spotify is open.".into()), "gpt-6"));
+        assert_eq!(c.limits.take().unwrap()["primary"]["usedPercent"], 7);
         drop(c);
         assert_eq!(hands.0, ["Opening Spotify"]);
         let out: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();

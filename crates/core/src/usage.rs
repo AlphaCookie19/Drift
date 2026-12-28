@@ -1,5 +1,5 @@
 //! How much of an AI plan is used up, read from what the tools leave on this PC.
-use crate::config::{Ai, Number, Seat};
+use crate::config::{Ai, Brains, Number, Seat};
 use crate::date::{Date, DAY};
 use serde_json::Value;
 
@@ -27,6 +27,93 @@ pub struct Plan {
     pub seen: i64,
     /// How often a limit can still be reset by hand.
     pub spare: u32,
+    pub says: Says,
+}
+
+/// What a service tells about how much of it is left. Not all of them have limits that start over.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Says {
+    /// The windows of the plan.
+    #[default]
+    Limits,
+    /// Credit that was paid for, in which currency.
+    Money(f64, String),
+    /// Requests of today, and when the day of the service is over. How many there may be, it does not say.
+    Today(u32, i64),
+    /// There is nothing to run out of.
+    Free,
+}
+/// `$1.30`
+pub fn money(amount: f64, currency: &str) -> String {
+    match currency {
+        "USD" => format!("${amount:.2}"),
+        "CNY" => format!("¥{amount:.2}"),
+        c => format!("{amount:.2} {c}"),
+    }
+}
+/// Per cent, as if a few dollars were a full tank: that is what makes it amber and red in time.
+pub fn tank(amount: f64, currency: &str) -> f32 {
+    let dollars = if currency == "CNY" { amount / 7.0 } else { amount };
+    match dollars {
+        d if d < 0.2 => 5.0,
+        d if d < 0.5 => 15.0,
+        _ => 100.0,
+    }
+}
+/// The answer of DeepSeek to how much credit is left.
+pub fn deepseek(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let all: Vec<(f64, String)> = v.get("balance_infos")?.as_array()?.iter().filter_map(|b| Some((b["total_balance"].as_str()?.parse().ok()?, b["currency"].as_str()?.to_string()))).collect();
+    // Whoever has two has paid into one of them.
+    let (amount, currency) = all.into_iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some(Plan { id: "deepseek".into(), name: "DeepSeek".into(), maker: "DeepSeek".into(), seen, says: Says::Money(amount, currency), ..Default::default() })
+}
+/// What Codex says about the ChatGPT plan it was signed in with for Drift.
+pub fn chatgpt(limits: &Value, seen: i64) -> Option<Plan> {
+    let window = |k: &str| {
+        let w = limits.get(k)?;
+        let length = num(w, &["windowDurationMins"]).map_or(0, |m| length(Some(m)));
+        Some(Window { label: String::new(), used: num(w, &["usedPercent"])?.clamp(0.0, 100.0) as f32, resets_at: num(w, &["resetsAt"]).map_or(0, secs), length })
+    };
+    let windows: Vec<_> = ["primary", "secondary"].into_iter().filter_map(window).collect();
+    (!windows.is_empty()).then(|| Plan { id: "chatgpt".into(), name: "ChatGPT".into(), maker: "ChatGPT".into(), windows, seen, ..Default::default() })
+}
+/// The day Google counts in, which begins at midnight in California: its date, and when it is over.
+pub fn google_day(now: i64) -> (Date, i64) {
+    let year: i32 = Date::of(now).key()[..4].parse().unwrap_or(1970);
+    // The first Sunday from that day on.
+    let sunday = |m: u8, d: u8| {
+        let first = Date::new(year, m, d);
+        first.add((6 - first.weekday() as i64).rem_euclid(7))
+    };
+    // The clocks change there at two in the morning. Both moments are given in UTC.
+    let summer = (sunday(3, 8).at(10 * 60)..sunday(11, 1).at(9 * 60)).contains(&now);
+    let behind = if summer { 7 } else { 8 } * 3600;
+    let day = Date::of(now - behind);
+    (day, day.add(1).at(0) + behind)
+}
+/// The requests of today, from what was written down: a date and a number.
+pub fn gemini(kept: &str, now: i64) -> Plan {
+    let (day, over) = google_day(now);
+    let n = kept.split_once(' ').filter(|k| k.0 == day.key()).and_then(|k| k.1.trim().parse().ok()).unwrap_or(0);
+    Plan { id: "gemini".into(), name: "Gemini".into(), maker: "Gemini".into(), seen: now, says: Says::Today(n, over), ..Default::default() }
+}
+/// The same with one more.
+pub fn gemini_one_more(kept: &str, now: i64) -> String {
+    let Says::Today(n, _) = gemini(kept, now).says else { return String::new() };
+    format!("{} {}", google_day(now).0.key(), n + 1)
+}
+pub fn ollama(now: i64) -> Plan {
+    Plan { id: "ollama".into(), name: "Ollama".into(), maker: "Ollama".into(), seen: now, says: Says::Free, ..Default::default() }
+}
+fn maker(b: Brains) -> &'static str {
+    match b {
+        Brains::Claude => "Claude",
+        Brains::ChatGpt => "ChatGPT",
+        Brains::Google => "Gemini",
+        Brains::DeepSeek => "DeepSeek",
+        Brains::Ollama => "Ollama",
+    }
 }
 
 /// Something worth telling.
@@ -92,20 +179,10 @@ impl Plan {
     }
 }
 
-/// Where each account is shown. Unless told otherwise, the first account of each of the first three
-/// services is on the bar.
+/// Where each account is shown. Unless told otherwise, only that of whoever does the work is on the bar.
 pub fn seats(cfg: &Ai, plans: &[Plan]) -> Vec<Seat> {
-    let mut makers: Vec<&str> = vec![];
-    plans
-        .iter()
-        .map(|p| {
-            let first = !makers.contains(&p.maker.as_str());
-            if first {
-                makers.push(&p.maker);
-            }
-            cfg.accounts.get(&p.id).copied().unwrap_or(if first && makers.len() <= 3 { Seat::Bar } else { Seat::Panel })
-        })
-        .collect()
+    let used = plans.iter().position(|p| p.maker == maker(cfg.brain));
+    plans.iter().enumerate().map(|(i, p)| cfg.accounts.get(&p.id).copied().unwrap_or(if Some(i) == used { Seat::Bar } else { Seat::Panel })).collect()
 }
 
 /// The same account can be read in more than one way: keep the newest numbers, in the order of first sight. When a limit starts over is
@@ -168,7 +245,7 @@ pub fn claude(json: &str, seen: i64) -> Option<Plan> {
         Some(Window { label: String::new(), used: num(w, &["used_percentage"])? as f32, resets_at: secs(num(w, &["resets_at"])?), length })
     };
     let windows: Vec<_> = [win("five_hour", 5 * 3600), win("seven_day", 7 * DAY)].into_iter().flatten().collect();
-    (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
+    (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0, ..Default::default() })
 }
 
 /// Session files arrive in descending modification order. A later write can be
@@ -202,7 +279,7 @@ pub fn claude_app(json: &str, now: i64) -> Option<Plan> {
         Some(Window { label: String::new(), used: if now - seen >= length { 0.0 } else { used }, resets_at: 0, length })
     };
     let windows: Vec<_> = [win("fh", 5 * 3600), win("sd", 7 * DAY)].into_iter().flatten().collect();
-    (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
+    (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0, ..Default::default() })
 }
 
 /// The last limits recorded in a Codex session file (one JSON object per line).
@@ -226,7 +303,7 @@ pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
             let resets_at = num(w, &["resets_at", "resetsAt", "reset_at"]).map(secs).or_else(|| num(w, &["resets_in_seconds"]).map(|t| seen + secs(t))).unwrap_or(0);
             windows.push(Window { label: String::new(), used: num(w, &["used_percent", "usedPercent"])? as f32, resets_at, length: long });
         }
-        (!windows.is_empty()).then(|| Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), windows, seen, spare: 0 })
+        (!windows.is_empty()).then(|| Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), windows, seen, spare: 0, ..Default::default() })
     })
 }
 
@@ -273,6 +350,7 @@ pub fn t3(json: &str) -> Option<Plan> {
         windows,
         seen: limits.get("checkedAt").and_then(moment).unwrap_or(0),
         spare: limits.pointer("/resetCredits/availableCount").and_then(Value::as_u64).unwrap_or(0) as u32,
+        ..Default::default()
     })
 }
 
@@ -300,7 +378,7 @@ pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
         };
         let windows: Vec<_> = v.get("windows")?.as_array()?.iter().filter_map(one).collect();
         let seen = v.get("seen").and_then(moment).unwrap_or(seen);
-        (!windows.is_empty()).then(|| Plan { id: format!("{from}#{name}"), maker: name.clone(), name, windows, seen, spare: 0 })
+        (!windows.is_empty()).then(|| Plan { id: format!("{from}#{name}"), maker: name.clone(), name, windows, seen, spare: 0, ..Default::default() })
     };
     list.iter().filter_map(plan).collect()
 }
@@ -443,13 +521,42 @@ mod tests {
         assert_eq!(m.iter().map(|p| (p.id.as_str(), p.seen)).collect::<Vec<_>>(), [("a", 3), ("b", 5)]);
     }
     #[test]
-    fn one_account_of_each_service_is_on_the_bar() {
+    fn whoever_does_the_work_is_on_the_bar() {
         let p = |id: &str, maker: &str| Plan { id: id.into(), maker: maker.into(), ..Default::default() };
-        let all = [p("a", "A"), p("a2", "A"), p("b", "B"), p("c", "C"), p("d", "D")];
+        let all = [p("a", "Claude"), p("a2", "Claude"), p("b", "Codex"), p("c", "DeepSeek")];
         let mut cfg = Ai::default();
-        assert_eq!(seats(&cfg, &all), [Seat::Bar, Seat::Panel, Seat::Bar, Seat::Bar, Seat::Panel]);
+        assert_eq!(seats(&cfg, &all), [Seat::Bar, Seat::Panel, Seat::Panel, Seat::Panel]);
+        cfg.brain = Brains::DeepSeek;
+        assert_eq!(seats(&cfg, &all), [Seat::Panel, Seat::Panel, Seat::Panel, Seat::Bar]);
+        cfg.brain = Brains::Claude;
         cfg.accounts = [("a".to_string(), Seat::Hidden), ("a2".to_string(), Seat::Bar)].into();
         assert_eq!(seats(&cfg, &all)[..2], [Seat::Hidden, Seat::Bar]);
+    }
+    #[test]
+    fn what_is_left_is_told_in_its_own_way() {
+        let p = deepseek(r#"{"is_available": true, "balance_infos": [{"currency": "CNY", "total_balance": "0.00"}, {"currency": "USD", "total_balance": "1.30", "granted_balance": "0.00", "topped_up_balance": "1.30"}]}"#, 5).unwrap();
+        assert_eq!(p.says, Says::Money(1.3, "USD".into()));
+        assert_eq!((money(1.3, "USD"), money(0.0, "CNY"), money(2.0, "EUR")), ("$1.30".into(), "¥0.00".into(), "2.00 EUR".into()));
+        assert_eq!((tank(1.3, "USD"), tank(0.4, "USD"), tank(0.1, "USD"), tank(1.0, "CNY")), (100.0, 15.0, 5.0, 5.0));
+        assert!(deepseek("{}", 0).is_none() && deepseek("<html>", 0).is_none());
+        let v = serde_json::json!({"primary": {"usedPercent": 25, "windowDurationMins": 300, "resetsAt": 900}, "secondary": null});
+        assert_eq!(chatgpt(&v, 1).unwrap().windows, [win(25.0, 900, 18000)]);
+        assert!(chatgpt(&serde_json::json!({"primary": null, "secondary": null}), 1).is_none());
+    }
+    #[test]
+    fn the_day_of_google_ends_in_california() {
+        let d = |y, m, day, min| Date::new(y, m, day).at(min);
+        // Four in the afternoon in Manila is eight in the morning in UTC.
+        assert_eq!(google_day(d(2026, 12, 28, 12 * 60)), (Date::new(2026, 12, 28), d(2026, 12, 29, 8 * 60)));
+        assert_eq!(google_day(d(2026, 12, 28, 7 * 60)), (Date::new(2026, 12, 27), d(2026, 12, 28, 8 * 60)));
+        assert_eq!(google_day(d(2026, 7, 1, 12 * 60)).1, d(2026, 7, 2, 7 * 60));
+        // In 2026 the clocks change there on 8 March and on 1 November.
+        assert_eq!((google_day(d(2026, 3, 8, 9 * 60)).1, google_day(d(2026, 3, 8, 11 * 60)).1), (d(2026, 3, 9, 8 * 60), d(2026, 3, 9, 7 * 60)));
+        assert_eq!((google_day(d(2026, 11, 1, 8 * 60)).1, google_day(d(2026, 11, 1, 10 * 60)).1), (d(2026, 11, 2, 7 * 60), d(2026, 11, 2, 8 * 60)));
+        let now = d(2026, 12, 28, 12 * 60);
+        let kept = gemini_one_more(&gemini_one_more("2026-12-27 9", now), now);
+        assert_eq!(kept, "2026-12-28 2");
+        assert!(matches!(gemini(&kept, now).says, Says::Today(2, _)) && matches!(gemini(&kept, now + DAY).says, Says::Today(0, _)));
     }
     #[test]
     fn predicts() {
