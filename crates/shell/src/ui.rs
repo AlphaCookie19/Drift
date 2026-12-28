@@ -3,6 +3,7 @@
 use crate::state::*;
 use drift_compose::{Align, Bitmap, Painter, TextStyle};
 use drift_core::color::{Color, Palette};
+use drift_core::config::Brains;
 use drift_core::{rect, Rect};
 use std::rc::Rc;
 
@@ -448,6 +449,28 @@ pub fn sun(p: &Painter, r: Rect) {
             p.circle(r.cx() + c * d, r.cy() + s * d, r.w * (0.085 - step as f32 * 0.009), col);
         }
     }
+}
+
+/// Who does the work, as a sign of our own for each: letters in a colour, and a screen for the one on this computer.
+pub fn brain_sign(p: &Painter, who: Brains, r: Rect) {
+    let (text, col) = match who {
+        Brains::Claude => return sun(p, r),
+        Brains::ChatGpt => ("GPT", 0x1f9d78),
+        Brains::Google => ("G", 0x3b78e7),
+        Brains::DeepSeek => ("DS", 0x5b5bd6),
+        Brains::Ollama => ("", 0x6b7280),
+    };
+    p.fill(r, r.h * 0.3, drift_core::color::rgb(col));
+    if text.is_empty() {
+        let (w, h) = (r.w * 0.6, r.h * 0.4);
+        let screen = rect(r.cx() - w / 2.0, r.y + r.h * 0.22, w, h);
+        p.fill(screen, r.h * 0.08, Color::WHITE);
+        p.fill(rect(r.cx() - r.w * 0.05, screen.bottom(), r.w * 0.1, r.h * 0.1), 0.0, Color::WHITE);
+        p.fill(rect(r.cx() - r.w * 0.17, screen.bottom() + r.h * 0.09, r.w * 0.34, r.h * 0.07), 0.0, Color::WHITE);
+        return;
+    }
+    let size = r.h * [0.62, 0.52, 0.4][text.len() - 1];
+    p.text(text, r, Ui::style(size, 700, Color::WHITE, Align::Center));
 }
 
 /// `1,5 GB` style, short.

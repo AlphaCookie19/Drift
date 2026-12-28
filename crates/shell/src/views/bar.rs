@@ -1034,7 +1034,7 @@ fn talk(f: &mut Flow, st: &State) {
     // Who is being talked to.
     f.add(24.0, |ui, r| {
         let name = crate::talk::model(st);
-        sun(ui.p, r.center(20.0, 20.0));
+        brain_sign(ui.p, st.cfg.ai.brain, r.center(20.0, 20.0));
         ui.spot(r.center(24.0, 30.0), &name, 12.0, see()).tip = Some(name.clone());
     });
     f.gap(5.0);

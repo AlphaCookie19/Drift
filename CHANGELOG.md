@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates.
 What changed in Smooth before Drift began is in [docs/SMOOTH-CHANGELOG.md](docs/SMOOTH-CHANGELOG.md).
 
+## 0.10.2
+
+### Better
+
+- The small sign next to the microphone shows which AI does the work: the sun for Claude, GPT for ChatGPT, G for Gemini, DS for DeepSeek, and a screen for the one on your own computer.
+
 ## 0.10.1
 
 The first version that Drift can fetch by itself. It has everything of 0.10.0:
