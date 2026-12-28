@@ -17,6 +17,10 @@ macro_rules! choice {
 
 choice!(Edge { Bottom, Top });
 choice!(
+    /// Who does what the user asks for.
+    Brains { Claude, ChatGpt, Google, DeepSeek, Ollama }
+);
+choice!(
     /// Where on its edge the row of islands stands.
     Align { Center, Left, Right }
 );
@@ -247,8 +251,17 @@ pub struct WorkItem {
     pub name: String,
     /// The id of an app, or the address of a web page.
     pub open: String,
+    /// Whether it opens with the setup. Otherwise it only stands with the rest of it on the bar.
+    #[serde(default = "yes")]
+    pub opens: bool,
+}
+fn yes() -> bool {
+    true
 }
 impl WorkItem {
+    pub fn new(name: &str, open: &str) -> WorkItem {
+        WorkItem { name: name.into(), open: open.into(), opens: true }
+    }
     pub fn site(&self) -> bool {
         self.open.starts_with("https://") || self.open.starts_with("http://")
     }
@@ -370,8 +383,6 @@ impl Bar {
 #[serde(default)]
 pub struct Home {
     pub media: bool,
-    /// The small video of the browser comes by itself when the window that plays is minimized.
-    pub pop_out: bool,
     /// Apps that make sound and are no players: a part of their name each.
     pub not_players: Vec<String>,
     pub timer: bool,
@@ -430,6 +441,13 @@ pub struct Feeds {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ai {
+    /// Whose voice speaks in a live call: one of `live::VOICES`.
+    pub voice: String,
+    /// Who does the work, and which model on this computer when it is Ollama.
+    pub brain: Brains,
+    pub local_model: String,
+    /// “Hey Drift” begins a call.
+    pub wake: bool,
     /// Read what T3 Code knows.
     pub t3: bool,
     /// Read what the Claude app and Claude Code tell.
@@ -524,7 +542,7 @@ impl Home {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, pop_out: true, not_players: vec!["bot".into()], timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, not_players: vec!["bot".into()], timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -555,7 +573,21 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Bars, warn: true, accounts: BTreeMap::new() }
+        Self {
+            brain: Brains::Claude,
+            local_model: String::new(),
+            voice: "Kore".into(),
+            wake: true,
+            t3: true,
+            claude: true,
+            codex: true,
+            sources: vec![],
+            number: Number::Fullest,
+            count: Count::Left,
+            detail: Detail::Bars,
+            warn: true,
+            accounts: BTreeMap::new(),
+        }
     }
 }
 impl Ai {
@@ -686,7 +718,7 @@ mod tests {
     }
     #[test]
     fn the_work_setup_is_kept() {
-        let item = |n: &str, o: &str| WorkItem { name: n.into(), open: o.into() };
+        let item = WorkItem::new;
         let items = vec![item("Slack", "slack!App"), item("notion.so", "https://notion.so/x?v=1")];
         let mut c = Config::default();
         c.setups[0].items.clone_from(&items);

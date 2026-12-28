@@ -102,12 +102,6 @@ fn browser(window: isize) -> bool {
     BROWSERS.contains(&exe.as_str())
 }
 
-/// Whether `invoke` has anything to go by.
-pub(crate) fn pressable(e: &IUIAutomationElement) -> bool {
-    let has = |id| unsafe { e.GetCurrentPattern(id) }.is_ok();
-    let shown = !unsafe { e.CurrentIsEnabled() }.is_ok_and(|b| !b.as_bool());
-    shown && [UIA_InvokePatternId, UIA_TogglePatternId, UIA_ExpandCollapsePatternId, UIA_LegacyIAccessiblePatternId].into_iter().any(has)
-}
 /// What a click on it would do.
 pub(crate) fn invoke(e: &IUIAutomationElement) -> Result<(), String> {
     unsafe {

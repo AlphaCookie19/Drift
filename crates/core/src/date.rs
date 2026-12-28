@@ -93,6 +93,15 @@ pub fn clock(minutes: i64, h24: bool) -> String {
     }
 }
 
+/// `40 sec`, `42 min`, `1 h 5 min`.
+pub fn length(secs: i64) -> String {
+    match secs.max(0) {
+        s @ 0..60 => format!("{s} sec"),
+        s @ 60..3600 => format!("{} min", s / 60),
+        s if s % 3600 < 60 => format!("{} h", s / 3600),
+        s => format!("{} h {} min", s / 3600, s % 3600 / 60),
+    }
+}
 /// `1:05`, `1:02:03`.
 /// A countdown is about to end: the last fifth of it, but no more than five minutes.
 pub fn nearly_over(left: f32, total: i64) -> bool {

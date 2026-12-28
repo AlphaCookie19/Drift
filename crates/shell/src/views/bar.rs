@@ -79,7 +79,12 @@ pub fn draw(ui: &mut Ui, i: Island) {
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
-            Island::ShowDesktop | Island::Away => Some(s.label.clone()),
+            Island::ShowDesktop => Some(s.label.clone()),
+            Island::Away => {
+                let at = |t: i64| st.clock(drift_core::date::minutes(t));
+                let last = st.missed.last.filter(|_| st.missed.away.is_none()).map(|(from, to)| format!(" · {} {} – {}", tr("Last away:"), at(from), at(to)));
+                Some(s.label.clone() + &last.unwrap_or_default())
+            }
             _ => None,
         };
     }
@@ -142,8 +147,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Away => Some(match st.missed.away {
-            Some(_) => (tr("I am back").into(), Act::Away(false)),
-            None => (tr("I am going away").into(), Act::Away(true)),
+            Some(_) => (tr("I’m back").into(), Act::Away(false)),
+            None => (tr("Mark me as AFK").into(), Act::Away(true)),
         }),
         Island::Status | Island::Apps | Island::Tray | Island::Talk | Island::Player => None,
     }
@@ -248,9 +253,11 @@ pub fn net_color(c: &Palette, n: &drift_platform::net::Net) -> Color {
     }
 }
 pub fn volume_glyph(st: &State) -> char {
-    let s = &st.sound;
-    match (s.volume * 100.0) as u32 {
-        _ if s.muted => g::MUTE,
+    loud_glyph(st.sound.volume, st.sound.muted)
+}
+fn loud_glyph(volume: f32, muted: bool) -> char {
+    match (volume * 100.0) as u32 {
+        _ if muted => g::MUTE,
         0 => g::VOLUME[0],
         1..=33 => g::VOLUME[1],
         34..=66 => g::VOLUME[2],
@@ -559,7 +566,15 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
     }
 }
 
-/// The line between the apps that are open and the rest.
+/// Where there are lines between the apps: one for every setup that has something open, and one after the shortcuts.
+pub fn app_lines(st: &State, tasks: &[drift_core::tasks::Task], n: usize) -> Vec<usize> {
+    if st.cfg.bar.open_first {
+        drift_core::tasks::lines(tasks, n, &st.cfg.setups)
+    } else {
+        vec![]
+    }
+}
+/// The room for such a line.
 pub const BORDER: f32 = 13.0;
 
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
@@ -573,12 +588,23 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
     });
-    let tasks = st.tasks_on(ctx.monitor);
+    let tasks = st.tasks_fit(ctx.monitor, ctx.apps);
     let n = tasks.len().min(ctx.apps);
-    let border = drift_core::tasks::border(&tasks, n).filter(|_| st.cfg.bar.open_first);
+    let lines = app_lines(st, &tasks, n);
     for (i, t) in tasks[..n].iter().enumerate() {
-        if border == Some(i) {
-            f.add(BORDER, |ui, r| ui.p.fill(r.center(1.0, 20.0), 0.0, c.line));
+        if lines.contains(&i) {
+            let group = drift_core::tasks::setup_at(&tasks, i, &st.cfg.setups);
+            f.add(BORDER, |ui, r| {
+                let held = group.is_some() && st.held_setup == group;
+                let (w, h, col) = if held { (3.0, 26.0, c.accent) } else { (1.0, 20.0, c.line) };
+                ui.p.fill(r.center(w, h), w / 2.0, col);
+                // It is what a group is dragged by.
+                if let Some(g) = group {
+                    let say = &st.cfg.setups[g].say;
+                    let s = ui.spot(r.center(BORDER, 34.0), &tr("Drag to move “{}”").replace("{}", say), 6.0, Act::None);
+                    (s.tip, s.group) = (Some(s.label.clone()), Some(g));
+                }
+            });
         }
         f.add(SLOT, |ui, r| {
             let name = st.app_name(&t.id);
@@ -602,7 +628,9 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let at = rect(icon.right() - size * 0.62, icon.y - size * 0.34, size, size);
             let before = || {
                 let aumids = st.wins.iter().filter(|w| t.windows.contains(&w.hwnd)).map(|w| w.aumid.to_lowercase());
-                aumids.chain([t.id.to_lowercase()]).find_map(|k| st.counts.get(&k).copied())
+                let all: Vec<String> = aumids.chain([t.id.to_lowercase()]).collect();
+                let news = || all.iter().chain([&st.app_name(&t.id).to_lowercase()]).find_map(|k| st.news.get(k).copied());
+                all.iter().find_map(|k| st.counts.get(k).copied()).or_else(news)
             };
             if let Some(b) = t.windows.iter().find_map(|w| st.badges.get(w)) {
                 ui.out.sprites.push(Sprite { key: format!("badge:{}", t.id), r: at, draw: Drawn::Icon(b.clone(), 1.0), magnify: false });
@@ -855,23 +883,49 @@ fn pill(f: &mut Flow, st: &State) {
     }
 }
 
-/// One button that marks the user as away. While they are, all of it has another colour and says since when.
+/// What the button for being away is called: away from keyboard.
+const AFK: &str = "AFK";
+/// Its size and weight. Three letters fit into a round button.
+const AFK_LOOK: (f32, u16) = (12.5, 900);
+/// What can be read on that colour.
+fn on(col: Color) -> Color {
+    let dark = drift_core::color::rgb(0x111114);
+    if col.contrast(dark) > col.contrast(Color::WHITE) {
+        dark
+    } else {
+        Color::WHITE
+    }
+}
+/// One button that marks the user as away. While they are, all of it has another colour and says since when and for how long.
 fn away(f: &mut Flow, st: &State) {
+    let now = drift_platform::util::local_now();
+    let (size, weight) = AFK_LOOK;
+    let word = f.sh.measure(AFK, size, weight, None).0.ceil() + 1.0;
     let Some(a) = st.missed.away else {
-        return f.add(H, |ui, r| ui.p.icon(g::MOON, r, 16.0, ui.c.text));
+        if let Some(t) = st.missed.just_back(now) {
+            let was = drift_core::date::length(t);
+            let w = f.sh.measure(&was, 13.0, 600, None).0.ceil() + 1.0;
+            return f.add(14.0 + word + 9.0 + w + 15.0, |ui, r| {
+                ui.text(AFK, rect(r.x + 14.0, r.y, word, r.h), size, weight, ui.c.text);
+                ui.text(&was, rect(r.x + 14.0 + word + 9.0, r.y, w, r.h), 13.0, 600, ui.c.text);
+            });
+        }
+        return f.add(H.max(word + 10.0), |ui, r| ui.center(AFK, r, size, weight, ui.c.text));
     };
-    let gone = countdown((drift_platform::util::local_now() - a.since).max(0));
+    let gone = countdown((now - a.since).max(0));
     let like: String = gone.chars().map(|c| if c.is_ascii_digit() { '8' } else { c }).collect();
-    let word = f.sh.measure(tr("Away"), 13.0, 600, None).0.ceil() + 1.0;
-    let time = f.sh.measure(&like, 13.0, 600, None).0.ceil() + 1.0;
+    let time = f.sh.measure(&like, 13.0, 700, None).0.ceil() + 1.0;
+    // Since when, a line like the one between the two clocks, and how long.
+    let since = st.clock(drift_core::date::minutes(a.since));
+    let left = f.sh.measure(&since, 13.0, 600, None).0.ceil() + 1.0;
     let col = away_colour(st);
-    f.add(36.0 + word + 7.0 + time + 15.0, |ui, r| {
-        let dark = drift_core::color::rgb(0x111114);
-        let ink = if col.contrast(dark) > col.contrast(Color::WHITE) { dark } else { Color::WHITE };
+    f.add(14.0 + word + 9.0 + left + 21.0 + time + 15.0, |ui, r| {
         ui.p.fill(r, r.h / 2.0, col);
-        ui.p.icon(g::MOON, rect(r.x + 13.0, r.y, 18.0, r.h), 15.0, ink);
-        ui.text(tr("Away"), rect(r.x + 36.0, r.y, word, r.h), 13.0, 600, ink);
-        ui.text(&gone, rect(r.x + 36.0 + word + 7.0, r.y, time, r.h), 13.0, 600, ink);
+        ui.text(AFK, rect(r.x + 14.0, r.y, word, r.h), size, weight, on(col));
+        let x = r.x + 14.0 + word + 9.0;
+        ui.text(&since, rect(x, r.y, left, r.h), 13.0, 600, on(col));
+        ui.p.fill(rect(x + left + 10.0, r.cy() - 9.0, 1.0, 18.0), 0.0, on(col).alpha(0.45));
+        ui.text(&gone, rect(x + left + 21.0, r.y, time, r.h), 13.0, 700, on(col));
     });
 }
 /// As chosen in the settings, or that of the theme.
@@ -884,8 +938,8 @@ fn player(f: &mut Flow, st: &State) {
     use drift_platform::media::Cmd;
     let Some(t) = &st.track else { return };
     f.gap(7.0);
-    // The video on its own, or the app that plays.
-    let open = if t.in_browser() { Some((tr("Show the video"), Act::Video)) } else { super::home::player_target(st, &t.app).map(|a| (tr("Open"), a)) };
+    // The tab, or the app that plays.
+    let open = if t.in_browser() { Some((tr("Open the tab"), Act::Video)) } else { super::home::player_target(st, &t.app).map(|a| (tr("Open"), a)) };
     f.add(30.0, |ui, r| {
         let r = r.center(30.0, 30.0);
         match &st.cover {
@@ -908,7 +962,27 @@ fn player(f: &mut Flow, st: &State) {
         ui.icon_button(r.center(30.0, 30.0), glyph, label, Act::Media(Cmd::Toggle));
     });
     f.add(30.0, |ui, r| after.draw(ui, r.center(30.0, 30.0)));
-    f.gap(7.0);
+    f.gap(4.0);
+    // Its own volume, and that of everything until Windows has told which sound is its.
+    let (v, muted, mute, slide) = match st.player_sound() {
+        Some(s) => (s.volume, s.muted, Act::MuteApp(s.exe.clone(), !s.muted), Slide::App(s.exe.clone())),
+        None => (st.sound.volume, st.sound.muted, Act::Mute, Slide::Volume),
+    };
+    f.add(30.0, |ui, r| {
+        ui.icon_button(r.center(30.0, 30.0), loud_glyph(v, muted), if muted { tr("Unmute") } else { tr("Mute") }, mute);
+    });
+    f.gap(3.0);
+    f.add(60.0, |ui, r| {
+        let v = if muted { 0.0 } else { v };
+        let line = rect(r.x, r.cy() - 2.0, r.w, 4.0);
+        ui.p.fill(line, 2.0, ui.c.track);
+        ui.p.fill(rect(line.x, line.y, (line.w * v).max(4.0), 4.0), 2.0, ui.c.accent);
+        ui.p.circle(line.x + 5.0 + (line.w - 10.0) * v, line.cy(), 5.0, ui.c.text);
+        let s = ui.spot(rect(r.x, r.cy() - 12.0, r.w, 24.0), tr("Volume"), 0.0, Act::Slide(slide));
+        (s.role, s.glow, s.value) = (Role::Slider, None, v);
+        s.tip = Some(percent(v));
+    });
+    f.gap(12.0);
 }
 
 /// Two buttons: a microphone to dictate with, and a sound wave to talk. While something goes on there is one that stops
@@ -918,7 +992,16 @@ fn talk(f: &mut Flow, st: &State) {
     use drift_core::talk::Phase;
     let see = || Act::Toggle(What::Talk);
     let c = f.c;
-    let line = match (st.dictate, &st.talk) {
+    // In a call: what is being done, or else the newest words.
+    let words = |s: &str| drift_core::talk::tail(s.trim(), 34);
+    let call = st.call.as_ref().filter(|_| !st.talk.as_ref().is_some_and(|t| matches!(t.phase, Phase::Working | Phase::Asking(_)))).map(|s| match s {
+        s if !s.on => (tr("Calling").to_string(), c.dim),
+        s if s.muted => (tr("You are muted").into(), c.bad),
+        s if !s.answer.trim().is_empty() => (words(&s.answer), c.accent),
+        s if !s.said.trim().is_empty() => (words(&s.said), c.text),
+        _ => (tr("I am listening").into(), c.dim),
+    });
+    let line = call.or_else(|| match (st.dictate, &st.talk) {
         (Dictate::On, _) => Some((tr("Listening").to_string(), c.text)),
         (Dictate::Writing, _) => Some((tr("Writing it down").into(), c.dim)),
         (_, None) => None,
@@ -931,7 +1014,7 @@ fn talk(f: &mut Flow, st: &State) {
             Phase::Asking(_) => (tr("Waiting for your permission").into(), c.warn),
             Phase::Done(a) => (a.lines().next().unwrap_or_default().into(), c.text),
         }),
-    };
+    });
     if let Some((text, col)) = line {
         f.gap(15.0);
         let w = (f.sh.measure(&text, 13.0, 600, None).0.ceil() + 2.0).min(260.0);
@@ -941,10 +1024,10 @@ fn talk(f: &mut Flow, st: &State) {
             ui.spot(r.inset(-9.0, 5.0), super::talk::title(st), 15.0, see()).detail = text.clone();
         });
         f.gap(6.0);
-    } else if st.cfg.general.talk_hint && st.cfg.general.talk_key {
+    } else if st.cfg.general.talk_hint && (st.wakes || st.cfg.general.talk_key) {
         // Gone as soon as something goes on.
         f.gap(15.0);
-        f.text(tr("Win+J to talk"), 12.5, 400, c.dim);
+        f.text(if st.wakes { tr("Say “Hey Drift”") } else { tr("Win+J to talk") }, 12.5, 400, c.dim);
         f.gap(4.0);
     }
     f.gap(5.0);
@@ -956,6 +1039,19 @@ fn talk(f: &mut Flow, st: &State) {
     });
     f.gap(5.0);
     let busy = st.talk.as_ref().is_some_and(|t| t.busy());
+    if let Some(s) = &st.call {
+        f.add(30.0, |ui, r| super::talk::mute(ui, r.center(30.0, 30.0), s.muted));
+        f.gap(6.0);
+        f.add(30.0, |ui, r| {
+            let (r, c) = (r.center(30.0, 30.0), ui.c);
+            ui.p.circle(r.cx(), r.cy(), 15.0, c.bad);
+            ui.p.icon(g::HANG_UP, r, 15.0, c.on_accent);
+            let s = ui.spot(r, tr("Hang up"), 15.0, Act::TalkEnd);
+            (s.alt, s.tip) = (see(), Some(tr("Hang up").into()));
+        });
+        f.gap(5.0);
+        return;
+    }
     // While it works there is nothing to say, but a question can be answered aloud.
     if st.dictate == Dictate::On || st.dictate == Dictate::Off && (!busy || matches!(st.talk.as_ref().map(|t| &t.phase), Some(Phase::Asking(_)))) {
         f.add(30.0, |ui, r| {
@@ -976,7 +1072,8 @@ fn talk(f: &mut Flow, st: &State) {
             for (i, h) in [5.0, 11.0, 16.0, 9.0, 5.0].into_iter().enumerate() {
                 ui.p.fill(rect(r.cx() - 8.0 + i as f32 * 3.6 - 0.2, r.cy() - h / 2.0, 2.0, h), 1.0, c.on_accent);
             }
-            ui.spot(r, tr("Talk to Drift"), 15.0, Act::Talk).alt = see();
+            let s = ui.spot(r, tr("Call Drift"), 15.0, Act::Talk);
+            (s.alt, s.tip) = (see(), Some(tr("Call Drift").into()));
         });
     }
     f.gap(5.0);

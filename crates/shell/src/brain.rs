@@ -1,8 +1,10 @@
-//! The brain of the assistant: Claude Code, running as a program of its own on the user's subscription. When it falls
-//! over, the bar does not.
+//! The brain of the assistant: Claude Code, running as a program of its own on the user's subscription, so that the bar
+//! stays when it falls over. Or one of the others in `agent.rs`, which are only asked over the network.
 use crate::jobs::{Link, Msg};
+use drift_core::agent;
 use drift_core::brain::{self, Trouble};
-use drift_core::config::{find_setup, Setup, WorkItem};
+use drift_core::codex::{self, Codex, Wrong};
+use drift_core::config::{find_setup, Brains, Setup, WorkItem};
 use drift_core::deeds::{host, Care, Deed, Level, Media};
 use drift_core::i18n::tr;
 use drift_core::talk::News;
@@ -15,7 +17,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 pub enum Event {
@@ -40,7 +42,11 @@ pub enum Event {
 pub struct Desk {
     /// Open apps: id, name and windows.
     pub open: Vec<(String, String, Vec<isize>)>,
+    /// The ids of everything that has a window, also of what is not shown on the bar.
+    pub running: Vec<String>,
     pub setups: Vec<Setup>,
+    /// All that are installed: id and name.
+    pub apps: Vec<(String, String)>,
 }
 
 struct Life {
@@ -53,26 +59,33 @@ type Lines = Sender<Option<String>>;
 pub struct Brain {
     /// Events carry it, so that what an earlier one still had to say is not taken for news.
     pub id: u32,
+    /// Who it is, and the model if it was chosen.
+    pub who: (Brains, String),
     lines: Lines,
     answers: Sender<bool>,
     life: Arc<Life>,
 }
 
 impl Brain {
-    pub fn new(link: &Link, user: String) -> Brain {
+    pub fn new(link: &Link, user: String, who: (Brains, String)) -> Brain {
         static NEXT: AtomicU32 = AtomicU32::new(1);
         let id = NEXT.fetch_add(1, SeqCst);
         let (lines, rx) = channel();
         let (answers, heard) = channel();
         let life = Arc::new(Life { alive: AtomicBool::new(true), child: Mutex::new(None) });
-        let voice = Voice { id, link: link.clone(), life: life.clone() };
-        let back = lines.clone();
-        thread("brain", move || run(voice, user, rx, back, heard));
-        Brain { id, lines, answers, life }
+        let voice = Voice { id, who: who.0, link: link.clone(), life: life.clone() };
+        let (back, model) = (lines.clone(), who.1.clone());
+        thread("brain", move || match voice.who {
+            Brains::Claude => run(voice, user, rx, back, heard),
+            Brains::ChatGpt => run_codex(voice, user, rx, heard),
+            _ => run_other(voice, user, model, rx, heard),
+        });
+        Brain { id, who, lines, answers, life }
     }
     pub fn ask(&self, text: &str, setups: &[Setup]) {
         let setups: Vec<&str> = setups.iter().map(|s| s.say.as_str()).collect();
-        let _ = self.lines.send(Some(brain::request(text, &now(), &setups)));
+        let say = if self.who.0 == Brains::Claude { brain::request } else { brain::words };
+        let _ = self.lines.send(Some(say(text, &now(), &setups)));
     }
     pub fn answer(&self, yes: bool) {
         let _ = self.answers.send(yes);
@@ -89,7 +102,7 @@ impl Drop for Brain {
 }
 
 /// `Monday, 2026-12-28 14:40`
-fn now() -> String {
+pub fn now() -> String {
     let t = util::local_now();
     let (day, m) = (drift_core::date::Date::of(t), drift_core::date::minutes(t));
     let name = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][day.weekday()];
@@ -99,6 +112,7 @@ fn now() -> String {
 #[derive(Clone)]
 struct Voice {
     id: u32,
+    who: Brains,
     link: Link,
     life: Arc<Life>,
 }
@@ -112,6 +126,10 @@ impl Voice {
         }
     }
     fn fail(&self, why: &str) {
+        if self.who != Brains::Claude {
+            // Said in full already, see `refused`.
+            return self.say(Event::Failed(why.into()));
+        }
         self.say(Event::Failed(match brain::trouble(why) {
             Trouble::SignIn => tr("Claude Code is not signed in. Open a terminal, type claude, and sign in there.").into(),
             Trouble::Limit => tr("Claude has reached its limit for now. The bars next to it show when it starts again.").into(),
@@ -190,7 +208,7 @@ fn run(voice: Voice, user: String, lines: Receiver<Option<String>>, back: Lines,
     });
     let v = voice.clone();
     thread("brain-hands", move || {
-        let mut fingers = Fingers { voice: v.clone(), hands: Hands::default(), heard };
+        let mut fingers = Fingers { voice: v.clone(), hands: Hands::default(), heard, begun: vec![] };
         brain::listen(BufReader::new(from), |l| drop(back.send(Some(l))), &mut fingers);
         // It should not have left on its own.
         let why = complaint.lock().unwrap().clone();
@@ -212,10 +230,230 @@ fn run(voice: Voice, user: String, lines: Receiver<Option<String>>, back: Lines,
     }
 }
 
+/// The name of the key each of them needs.
+pub fn key_name(who: Brains) -> Option<&'static str> {
+    match who {
+        // The same as for live calls.
+        Brains::Google => Some(crate::call::KEY),
+        Brains::DeepSeek => Some("deepseek"),
+        Brains::Claude | Brains::ChatGpt | Brains::Ollama => None,
+    }
+}
+pub fn name(who: Brains) -> &'static str {
+    match who {
+        Brains::Claude => "Claude",
+        Brains::ChatGpt => "ChatGPT",
+        Brains::Google => "Gemini",
+        Brains::DeepSeek => "DeepSeek",
+        Brains::Ollama => "Ollama",
+    }
+}
+/// What to tell the user when one of them says no.
+fn refused(who: Brains, code: u32, answer: &str) -> String {
+    use agent::Trouble as T;
+    let why = agent::complaint(answer);
+    match (agent::trouble(who, code, if why.is_empty() { answer } else { &why }), who) {
+        (T::Absent, _) => tr("Ollama is not running. Open Ollama from the Start menu and try again.").into(),
+        (T::NoModel, _) => tr("Ollama does not have this model any more. Choose one in Settings, AI.").into(),
+        (T::NoTools, _) => tr("This model can only chat, not use the computer. Choose another one in Settings, AI.").into(),
+        (T::Key, _) => format!("{}: {}", name(who), tr("The key was refused. Paste it again in Settings, AI.")),
+        (T::Money, _) => format!("{}: {}", name(who), tr("The credit is used up.")),
+        (T::Limit, Brains::Google) => tr("The free limit of Google is used up for now. Try again later, or choose another AI in Settings.").into(),
+        (T::Limit, _) => format!("{}: {}", name(who), tr("Too many requests at once. Try again in a minute.")),
+        (T::Other, _) if code == 0 => format!("{}: {}", name(who), tr("There is no connection to it. Are you online?")),
+        (T::Other, _) => format!("{}: {} ({code})", name(who), if why.is_empty() { tr("It did not work. Try again.").into() } else { why.chars().take(250).collect::<String>() }),
+    }
+}
+/// The others: one request after the other, and nothing in between.
+fn run_other(voice: Voice, user: String, model: String, lines: Receiver<Option<String>>, heard: Receiver<bool>) {
+    let who = voice.who;
+    let (url, usual) = agent::service(who);
+    let key = key_name(who).and_then(drift_platform::secret::get);
+    if key_name(who).is_some() && key.is_none() {
+        return voice.fail(&format!("{}: {}", name(who), tr("There is no key for it yet. Paste it in Settings, AI.")));
+    }
+    let model = if usual.is_empty() { model } else { usual.to_string() };
+    if model.is_empty() {
+        return voice.fail(tr("Choose a model for Ollama in Settings, AI, first."));
+    }
+    voice.say(Event::Model(model.clone()));
+    let user = if user.trim().is_empty() { "the user" } else { user.trim() };
+    let mut a = agent::Agent::new(who, &model, &brain::instructions(user, &folders()));
+    let mut fingers = Fingers { voice: voice.clone(), hands: Hands::default(), heard, begun: vec![] };
+    for text in lines {
+        let Some(text) = text else { break };
+        let post = |body: &str| match drift_platform::web::post(url, key.as_deref(), body, |_| true) {
+            (200, t) => Ok(t),
+            (code, t) => Err(refused(who, code, &t)),
+        };
+        a.ask(&text, post, &mut fingers, || voice.alive());
+        if !voice.alive() {
+            break;
+        }
+    }
+}
+
+/// Codex, wherever its installers put it. A `.cmd` in between could not be stopped.
+fn codex_program() -> Option<PathBuf> {
+    let var = |n: &str| std::env::var_os(n).map(PathBuf::from);
+    let mut dirs: Vec<PathBuf> = var("LOCALAPPDATA").map(|a| a.join(r"Programs\OpenAI\Codex\bin")).into_iter().collect();
+    dirs.extend(std::env::var_os("PATH").iter().flat_map(std::env::split_paths).filter(|p| p.is_absolute()));
+    dirs.extend(var("APPDATA").map(|a| a.join("npm")));
+    let npm = |d: &PathBuf| {
+        let own = d.join(r"node_modules\@openai\codex");
+        let inside = r"codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe";
+        [own.join(r"node_modules\@openai").join(inside), d.join(r"node_modules\@openai").join(inside)]
+    };
+    let direct = dirs.iter().map(|d| d.join("codex.exe"));
+    direct.chain(dirs.iter().flat_map(npm)).find(|p| p.is_file())
+}
+fn codex_home() -> PathBuf {
+    data_dir().join("codex")
+}
+/// Is Codex there, and has the user signed in for Drift?
+pub fn codex_state() -> (bool, bool) {
+    (codex_program().is_some(), codex_home().join("auth.json").is_file())
+}
+type Pipes = Codex<BufReader<std::process::ChildStdout>, std::process::ChildStdin>;
+/// Start Codex. `keep` gets the program, for whoever has to end it.
+fn codex_start(keep: impl FnOnce(Child)) -> Result<Pipes, Wrong> {
+    let other = |e: std::io::Error| Wrong::Other(e.to_string());
+    let program = codex_program().ok_or(Wrong::Other(tr("Codex was not found on this computer. See Settings, AI.").into()))?;
+    let folder = codex_home().join("empty");
+    std::fs::create_dir_all(&folder).map_err(other)?;
+    let mut c = Command::new(program);
+    // With a key in the environment it would be paid by use, not by the plan.
+    for k in ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"] {
+        c.env_remove(k);
+    }
+    c.args(codex::ARGUMENTS).env("CODEX_HOME", codex_home()).current_dir(folder);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0);
+    let mut child = c.spawn().map_err(other)?;
+    let pipes = (child.stdout.take(), child.stdin.take());
+    keep(child);
+    let (Some(from), Some(to)) = pipes else { return Err(Wrong::Other(String::new())) };
+    Codex::new(BufReader::new(from), to)
+}
+fn codex_says(w: Wrong) -> String {
+    match w {
+        Wrong::SignIn => tr("ChatGPT is not signed in. Press Sign in under Settings, AI.").into(),
+        Wrong::Limit => tr("ChatGPT has reached its limit for now. Try again later, or choose another AI in Settings.").into(),
+        Wrong::Old => tr("This Codex is too old or too new for Drift. Install it again as shown in Settings, AI.").into(),
+        Wrong::Other(t) if t.trim().is_empty() => tr("ChatGPT stopped without saying why. Try again.").into(),
+        Wrong::Other(t) => format!("ChatGPT: {}", t.trim().chars().take(300).collect::<String>()),
+    }
+}
+fn run_codex(voice: Voice, user: String, lines: Receiver<Option<String>>, heard: Receiver<bool>) {
+    let end = |v: &Voice| {
+        if let Some(mut c) = v.life.child.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    };
+    let user = if user.trim().is_empty() { "the user" } else { user.trim() };
+    let begun = codex_start(|mut child| {
+        let mut place = voice.life.child.lock().unwrap();
+        if !voice.alive() {
+            let _ = child.kill();
+        }
+        *place = Some(child);
+    })
+    .and_then(|mut c| c.begin(&brain::instructions(user, &folders()), &codex_home().join("empty").to_string_lossy(), None).map(|_| c));
+    let mut c = match begun {
+        Ok(c) => c,
+        Err(w) => {
+            voice.fail(&codex_says(w));
+            return end(&voice);
+        }
+    };
+    voice.say(Event::Model(c.model.clone()));
+    let mut fingers = Fingers { voice: voice.clone(), hands: Hands::default(), heard, begun: vec![] };
+    for text in lines {
+        let Some(text) = text else { break };
+        let said = c.ask(&text, &mut fingers);
+        if !voice.alive() {
+            break;
+        }
+        brain::Hands::answer(&mut fingers, said.map_err(codex_says));
+    }
+    end(&voice);
+}
+/// Let the user sign in with ChatGPT in the browser. Only when they ask for it.
+pub fn codex_sign_in(link: &Link) {
+    let link = link.clone();
+    thread("codex-login", move || {
+        let child = Arc::new(Mutex::new(None));
+        let done = codex_start(|c| *child.lock().unwrap() = Some(c)).and_then(|mut c| {
+            // Whoever closes the page does not say so.
+            let (kill, over) = (child.clone(), Arc::new(AtomicBool::new(false)));
+            let o = over.clone();
+            thread("codex-login-ends", move || {
+                std::thread::sleep(Duration::from_secs(600));
+                if let Some(c) = kill.lock().unwrap().as_mut().filter(|_| !o.load(SeqCst)) {
+                    let _ = c.kill();
+                }
+            });
+            let r = c.sign_in(|url| {
+                let _ = util::open(url);
+            });
+            over.store(true, SeqCst);
+            r
+        });
+        if let Some(mut c) = child.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        link.send(Msg::SignedIn(done.map_err(codex_says)));
+    });
+}
+/// Forget the login that is kept for Drift.
+pub fn codex_sign_out() {
+    let _ = std::fs::remove_file(codex_home().join("auth.json"));
+}
+
+/// What Ollama has here. `None`: it does not run.
+pub type Models = Option<Vec<String>>;
+pub fn models(link: &Link) {
+    let link = link.clone();
+    thread("ollama", move || link.send(Msg::Models(look())));
+}
+fn look() -> Models {
+    match drift_platform::web::post(&format!("{}/api/tags", agent::LOCAL), None, "", |_| true) {
+        (200, t) => Some(agent::local_models(&t)),
+        _ => None,
+    }
+}
+/// Have Ollama get the suggested model. Only when the user asks for it.
+pub fn get_model(link: &Link) {
+    let link = link.clone();
+    thread("ollama-get", move || {
+        let (mut told, mut bad) = (0, None);
+        let body = format!("{{\"model\": \"{}\"}}", agent::SUGGESTED);
+        let (code, _) = drift_platform::web::post(&format!("{}/api/pull", agent::LOCAL), None, &body, |l| {
+            match agent::pulled(l) {
+                Ok(Some(p)) if (p * 100.0) as i32 > told => {
+                    told = (p * 100.0) as i32;
+                    link.send(Msg::ModelComes(Some(p)));
+                }
+                Ok(_) => {}
+                Err(e) => bad = Some(e),
+            }
+            true
+        });
+        if code != 200 || bad.is_some() {
+            link.send(Msg::ModelFailed(bad.unwrap_or_else(|| refused(Brains::Ollama, code, ""))));
+        }
+        link.send(Msg::ModelComes(None));
+        link.send(Msg::Models(look()));
+    });
+}
+
 struct Fingers {
     voice: Voice,
     hands: Hands,
     heard: Receiver<bool>,
+    /// What was opened a moment ago.
+    begun: Vec<(String, Instant)>,
 }
 impl Fingers {
     fn desk(&self) -> Result<Desk, String> {
@@ -228,8 +466,8 @@ impl Fingers {
         let mut out: Vec<WorkItem> = vec![];
         for (id, name, windows) in self.desk()?.open {
             let pages: Vec<String> = windows.iter().filter_map(|w| self.hands.address(*w)).collect();
-            let app = pages.is_empty().then_some(WorkItem { name, open: id });
-            for i in pages.into_iter().map(|p| WorkItem { name: host(&p).into(), open: p }).chain(app) {
+            let app = pages.is_empty().then_some(WorkItem::new(&name, &id));
+            for i in pages.into_iter().map(|p| WorkItem::new(host(&p), &p)).chain(app) {
                 if !out.iter().any(|o| o.open == i.open) {
                     out.push(i);
                 }
@@ -241,7 +479,30 @@ impl Fingers {
             Ok(out)
         }
     }
-    fn start_setup(&self, name: &str) -> Result<String, String> {
+    /// What the user calls by name, for a setup.
+    fn named(&self, setup: &str, all: &[String], add: bool, opens: bool) -> Result<Vec<WorkItem>, String> {
+        let desk = self.desk()?;
+        let names: Vec<&str> = desk.apps.iter().map(|a| a.1.as_str()).collect();
+        let mut out = if add { find_setup(&desk.setups, setup).map(|i| desk.setups[i].items.clone()).unwrap_or_default() } else { vec![] };
+        let mut unknown = vec![];
+        for n in all {
+            let app = drift_core::deeds::pick(&names, n).map(|i| WorkItem { opens, ..WorkItem::new(&desk.apps[i].1, &desk.apps[i].0) });
+            let page = || n.contains('.').then(|| drift_core::deeds::site(n).ok()).flatten().map(|u| WorkItem { opens, ..WorkItem::new(host(&u), &u) });
+            match app.or_else(page) {
+                Some(i) => match out.iter_mut().find(|o| o.open == i.open) {
+                    Some(o) => o.opens = opens,
+                    None => out.push(i),
+                },
+                None => unknown.push(n.as_str()),
+            }
+        }
+        if unknown.is_empty() {
+            Ok(out)
+        } else {
+            Err(format!("Nothing was saved. These are not installed under that name: {}. Ask the user what they are called, or leave them out if the user agrees.", unknown.join(", ")))
+        }
+    }
+    fn start_setup(&mut self, name: &str) -> Result<String, String> {
         let desk = self.desk()?;
         let Some(setup) = find_setup(&desk.setups, name).map(|i| &desk.setups[i]) else {
             return Err("There is no such setup. The user can open everything they need and say: save this as that setup. Or add it under Settings, Setups.".into());
@@ -250,11 +511,22 @@ impl Fingers {
             return Err(format!("There is nothing in “{}” yet. The user can open everything they need and ask to save it as that. Or add it under Settings, Setups.", setup.say));
         }
         let mut did = vec![];
-        for i in &setup.items {
+        // The page in front in every window of a browser.
+        let windows: Vec<isize> = if setup.items.iter().any(|i| i.site()) { desk.open.iter().flat_map(|o| o.2.clone()).collect() } else { vec![] };
+        let pages: Vec<String> = windows.iter().filter_map(|w| self.hands.address(*w)).collect();
+        if !setup.items.iter().any(|i| i.opens) {
+            return Err(format!("Everything in “{}” is set to stay closed. The user can change that under Settings, Setups.", setup.say));
+        }
+        for i in setup.items.iter().filter(|i| i.opens) {
             if !self.voice.alive() {
                 break;
             }
-            let there = desk.open.iter().any(|o| o.0 == i.open);
+            // Said twice, or by two setups, before its window has come up.
+            self.begun.retain(|b| b.1.elapsed() < Duration::from_secs(20));
+            let there = if i.site() { drift_core::tasks::page_open(&i.open, &pages) } else { desk.running.contains(&i.open) } || self.begun.iter().any(|b| b.0 == i.open);
+            if !there {
+                self.begun.push((i.open.clone(), Instant::now()));
+            }
             let ok = there || if i.site() { util::open(&i.open) } else { drift_platform::apps::launch(&i.open, false) };
             did.push(format!(
                 "{}: {}",
@@ -278,7 +550,14 @@ impl Fingers {
 impl brain::Hands for Fingers {
     fn act(&mut self, deed: Deed) -> Result<String, String> {
         const STOPPED: &str = "The user pressed Stop.";
-        let deed = if let Deed::SaveSetup(name, _) = deed { Deed::SaveSetup(name, self.open_now()?) } else { deed };
+        let deed = match deed {
+            Deed::SaveSetup(name, _) => Deed::SaveSetup(name, self.open_now()?),
+            Deed::FillSetup(name, all, add, opens) => {
+                let items = self.named(&name, &all, add, opens)?;
+                Deed::SaveSetup(name, items)
+            }
+            d => d,
+        };
         // First see what it is really about, then ask about exactly that, then do exactly that.
         let ready = self.hands.ready(deed)?;
         let word = match ready.deed.care() {
@@ -344,7 +623,7 @@ impl brain::Hands for Fingers {
         Ok("Done".into())
     }
     fn model(&mut self, name: String) {
-        self.voice.say(Event::Model(brain::model_name(&name)));
+        self.voice.say(Event::Model(format!("Claude {}", brain::model_name(&name))));
     }
     fn answer(&mut self, text: Result<String, String>) {
         match text {

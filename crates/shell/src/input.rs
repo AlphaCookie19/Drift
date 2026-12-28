@@ -43,6 +43,8 @@ pub enum Grab {
     /// An app being moved along the bar.
     App(String, isize),
     Island(Island),
+    /// The apps of a setup, by the line before them.
+    Group,
     /// A window hanging on the pointer by its picture.
     Window,
 }
@@ -188,6 +190,7 @@ impl App {
                 self.drag_scroll(n, slot, y, grip);
             }
             Grab::App(..) => self.drag_app(n, x),
+            Grab::Group => self.drag_group(n, x),
             Grab::Island(i) => {
                 let i = *i;
                 self.drag_island(n, i, x);
@@ -417,6 +420,13 @@ impl App {
             self.keep_open(h);
         }
         win::capture(Some(h));
+        if let (Some(g), Button::Left) = (spot.group, button) {
+            self.hide_tip();
+            self.st.held_setup = Some(g);
+            self.dirty |= topic::APPS;
+            self.grab = Grab::Group;
+            return;
+        }
         self.grab = match (&spot.act, button) {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
@@ -515,6 +525,7 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
+            Grab::Group => self.drop_group(),
             Grab::Island(..) => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
@@ -551,6 +562,7 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Group => self.drop_group(),
             Grab::Text(..) | Grab::Scroll(..) | Grab::Bare(..) => {}
         }
     }
@@ -578,7 +590,7 @@ impl App {
             }
             Slide::App(exe) => {
                 for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
-                    x.volume = v;
+                    (x.volume, x.muted) = (v, false);
                 }
                 let _ = self.to.audio.send(audio::Cmd::Session(exe.clone(), v));
                 self.dirty |= topic::SOUND;
@@ -608,6 +620,31 @@ impl App {
         }
     }
 
+    /// The group goes where the pointer is, and what it passes makes room. Its place is kept in the order of the setups.
+    fn drag_group(&mut self, n: usize, x: f32) {
+        let (Some(held), Some(s)) = (self.st.held_setup, self.screens[n].surface(Slot::Bar(Island::Apps))) else { return };
+        let tasks = self.st.tasks_on(self.screens[n].m.id);
+        let setup = |id: &str| tasks.iter().position(|t| t.id == *id).and_then(|i| drift_core::tasks::setup_at(&tasks, i, &self.st.cfg.setups));
+        // From where to where each of them reaches.
+        let mut all: Vec<(usize, f32, f32)> = vec![];
+        for (g, x) in s.page.out.spots.iter().filter_map(|p| Some((setup(p.drag.as_ref()?)?, p.r.cx() + s.rect.x))) {
+            match all.iter_mut().find(|a| a.0 == g) {
+                Some(a) => a.2 = x,
+                None => all.push((g, x, x)),
+            }
+        }
+        let middles: Vec<(usize, f32)> = all.iter().map(|a| (a.0, (a.1 + a.2) / 2.0)).collect();
+        if let Some(to) = drift_core::tasks::passed(&middles, held, x) {
+            self.set(|c| move_item(&mut c.setups, held, to));
+            self.st.held_setup = Some(to);
+            self.setup_fields();
+            self.dirty |= topic::APPS;
+        }
+    }
+    fn drop_group(&mut self) {
+        self.st.held_setup = None;
+        self.dirty |= topic::APPS;
+    }
     fn drag_app(&mut self, n: usize, x: f32) {
         let Grab::App(id, _) = &self.grab else { return };
         let id = id.clone();
@@ -666,14 +703,18 @@ impl App {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
-        let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
-        if bar {
+        let what = self.screens[n].surface(slot).map(|s| &s.what);
+        let player = matches!(what, Some(What::Island(Island::Player)));
+        if player || matches!(what, Some(What::Island(Island::Pill | Island::Status))) {
             // Fine wheels send many small steps.
             self.turned += delta;
             let steps = self.turned / 60;
             if steps != 0 {
                 self.turned -= steps * 60;
-                self.volume(steps);
+                match self.st.player_sound().filter(|_| player).map(|s| (s.exe.clone(), s.volume)) {
+                    Some((exe, v)) => self.slide_to(&Slide::App(exe), (v + steps as f32 / 50.0).clamp(0.0, 1.0)),
+                    None => self.volume(steps),
+                }
             }
             return;
         }
@@ -744,7 +785,7 @@ impl App {
         let Some((left, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.x + s.rect.x, q))) else { return };
         let sh = self.gfx.shared.clone();
         let Some(t) = self.st.drafts.get_mut(&f) else { return };
-        let shown = if f == Field::WifiPassword { "•".repeat(t.len()) } else { t.text.clone() };
+        let shown = if f.secret() { "•".repeat(t.len()) } else { t.text.clone() };
         t.place(sh.char_at(&shown, size, 400, x - left), select);
         self.dirty |= topic::EDIT;
     }
@@ -764,7 +805,7 @@ impl App {
             VK_C | VK_X | VK_INSERT if ctrl => {
                 let s = t.selected();
                 // A password is never copied out.
-                if !s.is_empty() && f != Field::WifiPassword {
+                if !s.is_empty() && !f.secret() {
                     clipboard::write(host, &clipboard::Clip::Text(s));
                     if k == VK_X {
                         t.insert("");

@@ -1,4 +1,5 @@
 //! Which app buttons the bar shows, and matching windows to apps.
+use crate::config::Setup;
 
 /// The app that is also the desktop.
 pub const EXPLORER: &str = "Microsoft.Windows.Explorer";
@@ -32,15 +33,45 @@ pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, Stri
     order.iter().filter(|id| !hidden.contains(id)).map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) }).collect()
 }
 
-/// What is open first, each part in the order it had.
-pub fn open_first(mut tasks: Vec<Task>) -> Vec<Task> {
-    tasks.sort_by_key(|t| t.windows.is_empty());
+/// Which group on the bar an app belongs to. First the shortcuts, which are not open. Then what is open: the apps of the
+/// first setup, those of the next one, and those of none. An app that is in several setups counts for the first of them.
+fn group(t: &Task, setups: &[Setup]) -> (bool, usize) {
+    let of = || setups.iter().position(|s| s.items.iter().any(|i| i.open == t.id)).unwrap_or(usize::MAX);
+    if t.windows.is_empty() {
+        (false, 0)
+    } else {
+        (true, of())
+    }
+}
+/// Side by side what belongs together, each group in the order it had.
+pub fn together(mut tasks: Vec<Task>, setups: &[Setup]) -> Vec<Task> {
+    tasks.sort_by_key(|t| group(t, setups));
     tasks
 }
-/// Where a line belongs between what is open and what is not, among the first `n`.
-pub fn border(tasks: &[Task], n: usize) -> Option<usize> {
-    let shown = &tasks[..n.min(tasks.len())];
-    shown.iter().position(|t| t.windows.is_empty()).filter(|i| *i > 0 && shown[*i..].iter().all(|t| t.windows.is_empty()))
+/// Which setup's apps begin there. `None`: shortcuts, or what belongs to no setup.
+pub fn setup_at(tasks: &[Task], i: usize, setups: &[Setup]) -> Option<usize> {
+    let (open, of) = group(tasks.get(i)?, setups);
+    (open && of < setups.len()).then_some(of)
+}
+/// A group is being dragged, and the pointer is at `x`. Beside which one does it belong now? `all`: the groups that can be
+/// seen, from left to right, with the middle of each.
+pub fn passed(all: &[(usize, f32)], held: usize, x: f32) -> Option<usize> {
+    let i = all.iter().position(|g| g.0 == held)?;
+    let left = all[..i].iter().find(|g| x < g.1);
+    let right = all[i + 1..].iter().rev().find(|g| x > g.1);
+    left.or(right).map(|g| g.0)
+}
+/// When there is only room for `n`, shortcuts leave before anything that is open: the last of them go to the end.
+pub fn squeezed(mut tasks: Vec<Task>, n: usize) -> Vec<Task> {
+    let shortcuts = tasks.iter().take_while(|t| t.windows.is_empty()).count();
+    let out = tasks.len().saturating_sub(n).min(shortcuts);
+    tasks[shortcuts - out..].rotate_left(out);
+    tasks
+}
+/// Before which of the first `n` there is a line, because another group begins.
+pub fn lines(tasks: &[Task], n: usize, setups: &[Setup]) -> Vec<usize> {
+    let of: Vec<_> = tasks.iter().take(n).map(|t| group(t, setups)).collect();
+    (1..of.len()).filter(|i| of[*i] != of[*i - 1]).collect()
 }
 
 /// Apps that had no window and have one now.
@@ -184,6 +215,28 @@ pub fn mend(pins: &[String], shortcuts: &[Shortcut], apps: &[(&str, &str)]) -> V
     out
 }
 
+/// The windows of an app that are open already, front to back, so that it need not be started once more. `windows` are
+/// `(window, its own app id, program)`. A browser that is pinned with a profile calls itself something else on the bar, but
+/// it is still that browser.
+pub fn open_already(id: &str, windows: &[(isize, &str, &str)], apps: &[(&str, &str)]) -> Vec<isize> {
+    let target = apps.iter().find(|a| a.0 == id).map_or(id, |a| a.1);
+    let of = |w: &&(isize, &str, &str)| match match_app(w.1, w.2, apps) {
+        Some(i) => apps[i].0 == id,
+        // Not in the list of apps, so only its program can tell.
+        None => !w.2.is_empty() && w.2.eq_ignore_ascii_case(target),
+    };
+    windows.iter().filter(of).map(|w| w.0).collect()
+}
+/// Is that page one of these already? What follows `#` and a slash at the end make no difference, and neither does the
+/// address having moved on when only the start page of a site is wanted.
+pub fn page_open(want: &str, open: &[String]) -> bool {
+    let plain = |u: &str| {
+        let u = u.split_once("://").map_or(u, |x| x.1).split('#').next().unwrap_or("").trim_end_matches('/').to_string();
+        u.strip_prefix("www.").map(String::from).unwrap_or(u)
+    };
+    let want = plain(want);
+    open.iter().map(|o| plain(o)).any(|o| o == want || !want.contains(['/', '?']) && o.split(['/', '?']).next() == Some(want.as_str()))
+}
 /// A window that names itself like a shortcut on the taskbar belongs to that one: it is how the profiles of a browser
 /// stay apart. Apps in the list keep their own names.
 pub fn own_shortcut<'a>(aumid: &str, shortcuts: &'a [Shortcut], apps: &[(&str, &str)]) -> Option<&'a str> {
@@ -194,11 +247,32 @@ pub fn own_shortcut<'a>(aumid: &str, shortcuts: &'a [Shortcut], apps: &[(&str, &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::WorkItem;
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
     }
     fn ids(t: &[Task]) -> String {
         t.iter().map(|t| t.id.as_str()).collect()
+    }
+    #[test]
+    fn nothing_is_opened_twice() {
+        let apps = [("MSEdge", r"C:\Edge\msedge.exe"), ("Brave", r"C:\Brave\brave.exe"), ("com.squirrel.slack", r"C:\L\slack\slack.exe"), ("notion.id", ""), ("bot", r"C:\Bot\Bot.exe")];
+        let windows = [
+            (1, "MSEdge.UserData.Profile1", r"C:\Edge\msedge.exe"),
+            (2, "", r"C:\L\slack\app-4.41\slack.exe"),
+            (3, "notion.id", r"C:\N\Notion.exe"),
+            (4, "", r"c:\edge\MSEDGE.EXE"),
+            (5, "some.other", r"C:\Other\x.exe"),
+        ];
+        let open = |id: &str| open_already(id, &windows, &apps);
+        assert_eq!((open("MSEdge"), open("com.squirrel.slack"), open("notion.id")), (vec![1, 4], vec![2], vec![3]));
+        assert_eq!((open("Brave"), open("bot"), open("")), (vec![], vec![], vec![]));
+        assert_eq!(open(r"C:\Other\x.exe"), [5], "one that goes by its path");
+        assert!(open_already("bot", &[(6, "com.jay.bot", r"C:\Bot\Bot.exe")], &apps) == [6]);
+        let pages = ["https://www.notion.so/team/Plan-1#x".to_string(), "https://mail.google.com/mail/u/0/".into()];
+        let p = |u: &str| page_open(u, &pages);
+        assert!(p("https://notion.so") && p("https://notion.so/team/Plan-1") && p("https://mail.google.com/") && p("https://mail.google.com/mail/u/0"));
+        assert!(!p("https://notion.so/team/Other") && !p("https://google.com") && !p("https://drive.google.com"));
     }
     #[test]
     fn a_taskbar_button_says_how_much_is_unread() {
@@ -209,11 +283,27 @@ mod tests {
         assert_eq!((unread(&["0"]), unread(&["99+"]), unread(&[])), (None, Some(99), None));
     }
     #[test]
-    fn open_ones_come_first() {
+    fn what_belongs_together_stands_together() {
         let t = |id: &str, w: &[isize]| Task { id: id.into(), windows: w.to_vec(), pinned: true };
-        let v = open_first(vec![t("a", &[]), t("b", &[1]), t("c", &[]), t("d", &[2])]);
-        assert_eq!(v.iter().map(|t| t.id.as_str()).collect::<String>(), "bdac");
-        assert_eq!((border(&v, 4), border(&v, 2), border(&v[..2], 9), border(&v[2..], 9)), (Some(2), None, None, None));
+        let ids = |v: &[Task]| v.iter().map(|t| t.id.as_str()).collect::<String>();
+        let v = together(vec![t("a", &[]), t("b", &[1]), t("c", &[]), t("d", &[2])], &[]);
+        assert_eq!((ids(&v), lines(&v, 4, &[]), lines(&v, 2, &[]), lines(&v[2..], 9, &[])), ("acbd".into(), vec![2], vec![], vec![]));
+        let s = |say: &str, all: &[&str]| Setup { items: all.iter().map(|a| WorkItem::new(a, a)).collect(), ..Setup::new(say) };
+        let setups = [s("start work", &["n", "s", "e"]), s("start personal", &["r", "k", "s"]), s("start video", &["v"])];
+        let v = together(vec![t("r", &[1]), t("x", &[2]), t("s", &[3]), t("p", &[]), t("n", &[4]), t("k", &[5]), t("e", &[])], &setups);
+        // Two that are not open, two of work, two of personal, one of neither. Nothing of video, so no line for it.
+        assert_eq!((ids(&v), lines(&v, 9, &setups)), ("pesnrkx".into(), vec![2, 4, 6]));
+        let fit = |n| ids(&squeezed(v.clone(), n));
+        assert_eq!((fit(9), fit(7), fit(6), fit(5), fit(3)), ("pesnrkx".into(), "pesnrkx".into(), "psnrkxe".into(), "snrkxpe".into(), "snrkxpe".into()));
+        assert_eq!(lines(&squeezed(v.clone(), 6), 6, &setups), [1, 3, 5]);
+        assert_eq!(lines(&[], 3, &setups), Vec::<usize>::new());
+        assert_eq!([0, 2, 4, 6, 9].map(|i| setup_at(&v, i, &setups)), [None, Some(0), Some(1), None, None]);
+    }
+    #[test]
+    fn a_group_changes_places_with_what_it_passes() {
+        let all = [(1, 100.0), (0, 200.0), (2, 300.0)];
+        assert_eq!([90.0, 150.0, 250.0, 310.0].map(|x| passed(&all, 0, x)), [Some(1), None, None, Some(2)]);
+        assert_eq!((passed(&all, 1, 210.0), passed(&all, 1, 305.0), passed(&all, 2, 50.0), passed(&all, 7, 0.0)), (Some(0), Some(2), Some(1), None));
     }
     #[test]
     fn steam_shortcuts_can_have_different_titles() {

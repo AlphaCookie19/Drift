@@ -533,8 +533,6 @@ pub fn hide_bubble(h: isize) {
 pub enum Change {
     /// Something appeared, disappeared, moved between desktops, was dropped somewhere or minimised.
     List,
-    /// This one has just been minimised.
-    Minimized(isize),
     /// Another process took the foreground.
     Foreground,
     /// The window in front moved or changed size; only with `FOLLOW`.
@@ -567,10 +565,6 @@ pub fn watch(post: Post<Change>) {
             EVENT_SYSTEM_FOREGROUND => {
                 follow(h);
                 Change::Foreground
-            }
-            EVENT_SYSTEM_MINIMIZESTART => {
-                tell(Change::List);
-                Change::Minimized(id(h))
             }
             // It may be on another screen now, which changes the list.
             EVENT_SYSTEM_MOVESIZEEND => Change::List,

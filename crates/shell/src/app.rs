@@ -42,8 +42,6 @@ pub enum Tick {
     /// Something the pill shows has run out.
     Pill,
     Windows,
-    /// The list of windows once more, when a movement is over.
-    Again,
     /// Is anything covering a screen?
     Look,
     Cover,
@@ -91,6 +89,12 @@ pub enum Tick {
     Talk,
     /// The assistant forgets, and goes.
     Brain,
+    /// See whether it can listen for its name.
+    Wake,
+    /// The user has answered a question aloud.
+    CallReply,
+    /// Nobody has said anything in a call for a long time, or it is over.
+    CallForgotten,
 }
 
 struct TrayMenu {
@@ -164,7 +168,13 @@ pub struct App {
     pub st: State,
     pub motion: Motion,
     pub brain: Option<crate::brain::Brain>,
+    pub call: Option<crate::call::Call>,
+    /// How the last call went, for the report.
+    pub call_log: String,
     pub take: Option<crate::hear::Take>,
+    /// Listens for its name.
+    pub wake: Option<crate::wake::Wake>,
+    pub wake_fetching: bool,
     pub run: Run,
     pub link: Link,
     rx: Receiver<Msg>,
@@ -212,10 +222,7 @@ pub struct App {
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
     pub game: bool,
-    /// Since when the browser is asked for its small window with the video, and whether the user asked for it.
-    pub popping: Option<Instant>,
-    /// What was the case when the browser was minimized the last time.
-    pub away_log: String,
+    pub sound_open: bool,
     visible: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
@@ -297,7 +304,11 @@ impl App {
             st,
             motion: Motion::default(),
             brain: None,
+            call: None,
+            call_log: String::new(),
             take: None,
+            wake: None,
+            wake_fetching: false,
             run,
             link,
             rx,
@@ -331,8 +342,7 @@ impl App {
             reached: vec![],
             revealed: None,
             game: false,
-            popping: None,
-            away_log: String::new(),
+            sound_open: false,
             visible: true,
             listening: None,
             used: (String::new(), util::now()),
@@ -373,7 +383,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Wake, Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -628,7 +638,6 @@ impl App {
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
-            Tick::Again => self.windows(),
             Tick::Windows => {
                 self.windows();
                 self.look_around();
@@ -754,6 +763,9 @@ impl App {
             Tick::TrayMenu => self.tray_foreground(true),
             Tick::Talk => self.talk_on(),
             Tick::Brain => self.brain = None,
+            Tick::Wake => self.listen_for_name(),
+            Tick::CallReply => self.call_reply(),
+            Tick::CallForgotten => self.hang_up(),
         }
     }
 
@@ -954,6 +966,7 @@ impl App {
             self.screen_time();
             self.st.active = h;
             self.st.attention.remove(&h);
+            self.seen(h);
             self.dirty |= topic::APPS;
         }
         self.used.0 = self.st.owner.get(&h).cloned().unwrap_or_default();
@@ -967,13 +980,6 @@ impl App {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
             }
-            Msg::Video(there, asked) => {
-                // What it did to the window is not the user minimizing it again.
-                self.popping = Instant::now().checked_sub(Duration::from_secs(13)).or(self.popping);
-                if !there && asked {
-                    self.no_video();
-                }
-            }
             Msg::Track(t) => {
                 let new = t.as_ref().and_then(|t| t.cover.clone());
                 match new {
@@ -985,8 +991,12 @@ impl App {
                     }
                     None => st.cover = None,
                 }
+                let changed = st.track.is_some() != t.is_some();
                 st.track = t;
                 self.dirty |= topic::MEDIA;
+                if changed {
+                    self.watch_sound(self.sound_open);
+                }
             }
             Msg::Levels(v) => {
                 let playing = st.track.as_ref().is_some_and(|t| t.playing);
@@ -1028,18 +1038,15 @@ impl App {
                 }
             }
             Msg::InUse(v) => {
+                // Its own ears are no news.
+                let own = std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
                 st.in_use = v;
+                st.in_use.microphone.retain(|m| m.replace('#', "\\").to_lowercase() != own);
                 self.dirty |= topic::PRIVACY;
             }
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
-            Msg::Windows(wins::Change::Minimized(h)) => {
-                // Now, and not when the list has been made again. That is looked at once more, for what is late with it.
-                self.browser_away(&[h]);
-                self.later(Tick::Look, 60);
-                self.after(Tick::Again, 500);
-            }
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
                 if self.game {
@@ -1107,7 +1114,17 @@ impl App {
                 self.apps_changed(1200);
             }
             Msg::Brain(id, e) => self.brain_says(id, e),
+            Msg::Call(id, e) => self.call_says(id, e),
             Msg::Ears(e) => self.ears(e),
+            Msg::Models(m) => self.models(m),
+            Msg::SignedIn(r) => self.signed_in(r),
+            Msg::ModelComes(p) => {
+                st.pulling = p;
+                self.dirty |= topic::VIEW;
+            }
+            Msg::ModelFailed(e) => self.say(tr("The model could not be fetched"), &e),
+            Msg::Woken(called) => self.woken(called),
+            Msg::WakeModel(ok) => self.wake_model(ok),
             Msg::Recorded(id) => self.recorded(id),
             Msg::Heard(id, t) => self.heard(id, t),
             Msg::Uninstalled(_, name, Err(e)) => self.say(&format!("{}: {name}", tr("That did not work")), &e),
@@ -1506,9 +1523,7 @@ impl App {
         st.attention.retain(|h| owner.contains_key(h));
         // A window that is only hidden may come back with the same badge.
         st.badges.retain(|h, _| owner.contains_key(h) || wins::exists(*h));
-        let gone: Vec<isize> = list.iter().filter(|w| w.minimized && st.wins.iter().any(|o| o.hwnd == w.hwnd && !o.minimized)).map(|w| w.hwnd).collect();
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
-        self.browser_away(&gone);
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
@@ -1519,27 +1534,6 @@ impl App {
                 self.pass_to(h);
             }
         }
-    }
-
-    /// These windows have just been minimized. A video that plays in one of them goes on in a small window.
-    fn browser_away(&mut self, gone: &[isize]) {
-        if !self.st.cfg.home.pop_out || gone.is_empty() {
-            return;
-        }
-        let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
-        // The one that plays, or the only one of that browser about a video.
-        let window = self.playing_window().or_else(|| {
-            let app = self.st.track.as_ref().filter(|t| t.in_browser()).map(|t| t.app.to_lowercase())?;
-            let video = |w: &&wins::Win| gone.contains(&w.hwnd) && w.title.contains("YouTube") && app.contains(&util::file_stem(&w.exe).to_lowercase());
-            self.st.wins.iter().find(video).map(|w| w.hwnd)
-        });
-        let busy = self.popping.is_some_and(|t| t.elapsed() < Duration::from_secs(15));
-        let mine = window.is_some_and(|w| gone.contains(&w));
-        if self.st.track.as_ref().is_some_and(|t| t.in_browser()) {
-            self.away_log = format!("playing {playing}, window known {}, that one {mine}, busy {busy}", window.is_some());
-        }
-        let Some(w) = window.filter(|_| playing && mine && !busy) else { return };
-        self.pop_out(w, false);
     }
 
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
@@ -1794,11 +1788,17 @@ impl App {
         self.soft = true;
         self.dirty |= topic::VIEW;
     }
+    /// How loud each app is has to be asked again and again. `open`: somebody looks at the list of them. The pill of the
+    /// player has a slider for the one that plays.
+    pub fn watch_sound(&mut self, open: bool) {
+        self.sound_open = open;
+        let _ = self.to.audio.send(audio::Cmd::Watch(open || self.st.track.is_some() && self.st.cfg.bar.order.contains(&Island::Player)));
+    }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
         self.st.mixer = false;
         let watch = matches!(w, What::Quick(Quick::Sound));
-        let _ = self.to.audio.send(audio::Cmd::Watch(watch));
+        self.watch_sound(watch);
         match w {
             What::Start => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
@@ -1871,7 +1871,7 @@ impl App {
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
         }
-        let _ = self.to.audio.send(audio::Cmd::Watch(false));
+        self.watch_sound(false);
         self.focus = None;
         self.soft = false;
         self.switch_cursor = None;
@@ -1893,6 +1893,8 @@ impl App {
         }
     }
     pub fn forget_password(&mut self) {
+        self.st.drafts.remove(&Field::Gemini);
+        self.st.drafts.remove(&Field::DeepSeek);
         self.st.wifi_ask = None;
         self.st.drafts.remove(&Field::WifiPassword);
     }
@@ -1944,11 +1946,37 @@ impl App {
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
                 let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id) && !self.st.cfg.alerts.muted.contains(&n.aumid)).cloned().collect();
                 for n in fresh.into_iter().rev() {
+                    self.count(&n);
                     self.toast(n);
                 }
             }
         }
         self.dirty |= topic::NOTES;
+    }
+    /// What the notifications of an app are counted under: its id for Windows, and its name.
+    fn known_as(&self, window: isize) -> Vec<String> {
+        let id = self.st.owner.get(&window).cloned().unwrap_or_default();
+        let aumid = self.st.wins.iter().find(|w| w.hwnd == window).map(|w| w.aumid.to_lowercase()).unwrap_or_default();
+        let name = if id.is_empty() { String::new() } else { self.st.app_name(&id).to_lowercase() };
+        [id.to_lowercase(), aumid, name].into_iter().filter(|k| !k.is_empty()).collect()
+    }
+    /// Many apps put no number on their icon, or only for some of what they announce. So Drift counts itself.
+    fn count(&mut self, n: &notify::Note) {
+        let (id, name) = (n.aumid.to_lowercase(), n.app.to_lowercase());
+        // Whoever has it in front has seen it.
+        if self.known_as(self.st.active).iter().any(|k| *k == id || *k == name) {
+            return;
+        }
+        for k in std::collections::HashSet::from([id, name]).into_iter().filter(|k| !k.is_empty()) {
+            *self.st.news.entry(k).or_default() += 1;
+        }
+        self.dirty |= topic::APPS;
+    }
+    /// The user looks at that window now.
+    fn seen(&mut self, window: isize) {
+        for k in self.known_as(window) {
+            self.st.news.remove(&k);
+        }
     }
     pub fn mark_away(&mut self, away: bool) {
         self.st.missed.mark(util::local_now(), away);
@@ -1968,6 +1996,10 @@ impl App {
         if self.st.missed.away.is_some() {
             // It counts.
             self.dirty |= topic::AWAY;
+            self.after(Tick::Away, 1000);
+        } else if self.st.missed.last.is_some_and(|l| util::local_now() - l.1 <= drift_core::missed::GREET + 1) {
+            // It says for a moment how long that was.
+            self.dirty |= topic::PILL | topic::VIEW | topic::CLOCK | topic::AWAY;
             self.after(Tick::Away, 1000);
         }
     }
@@ -2315,6 +2347,10 @@ impl App {
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
         }
+        if was.ai.wake != now.ai.wake {
+            self.listen_for_name();
+            self.dirty |= topic::PILL;
+        }
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
@@ -2370,7 +2406,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
-        self.brain = None;
+        (self.brain, self.call, self.wake) = (None, None, None);
         self.take = None;
         self.screen_time();
         self.save();

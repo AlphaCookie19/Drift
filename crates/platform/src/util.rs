@@ -332,6 +332,20 @@ pub fn file_stem(path: &str) -> String {
 }
 
 /// Seconds since the last key press or mouse move.
+/// The screen is locked, or a question of Windows is in front of everything.
+pub fn locked() -> bool {
+    use windows::Win32::System::StationsAndDesktops::*;
+    unsafe {
+        match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_SWITCHDESKTOP) {
+            Ok(d) => {
+                let there = SwitchDesktop(d).is_ok();
+                let _ = CloseDesktop(d);
+                !there
+            }
+            Err(_) => true,
+        }
+    }
+}
 pub fn idle_seconds() -> u32 {
     unsafe {
         let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };

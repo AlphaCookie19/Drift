@@ -34,7 +34,7 @@ pub enum Dictate {
 fn model() -> PathBuf {
     data_dir().join("voice").join(FILE)
 }
-fn able() -> bool {
+pub fn able() -> bool {
     is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c") && is_x86_feature_detected!("bmi2")
 }
 pub fn ears() -> Ears {
@@ -46,29 +46,28 @@ pub fn ears() -> Ears {
         Ears::Missing
     }
 }
+/// Fetch a model, see that it is the right one, and put it in its place.
+pub fn get_model(m: &hearing::Model, at: &std::path::Path, so_far: impl FnMut(usize)) -> Result<(), String> {
+    let b = web::fetch(m.from, m.size as usize, so_far).map_err(|e| e.message())?;
+    if b.len() as u64 != m.size || sha256(&b) != m.sum {
+        return Err(tr("What arrived is not what was published").into());
+    }
+    std::fs::create_dir_all(at.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
+    let part = at.with_extension("part");
+    std::fs::write(&part, b).and_then(|_| std::fs::rename(&part, at)).map_err(|e| e.to_string())
+}
 /// Called only when the user asks for it.
 pub fn fetch(link: &Link) {
     let link = link.clone();
     thread("voice-model", move || {
         let mut told = 0;
-        let mut get = || -> Result<(), String> {
-            let b = web::fetch(MODEL, SIZE as usize, |n| {
-                let p = n as u64 * 100 / SIZE;
-                if p > told {
-                    told = p;
-                    link.send(Msg::Ears(Ears::Fetching(p as f32 / 100.0)));
-                }
-            })
-            .map_err(|e| e.message())?;
-            if b.len() as u64 != SIZE || sha256(&b) != SUM {
-                return Err(tr("What arrived is not what was published").into());
+        let done = get_model(&hearing::Model { from: MODEL, size: SIZE, sum: SUM, file: FILE, hint: "" }, &model(), |n| {
+            let p = n as u64 * 100 / SIZE;
+            if p > told {
+                told = p;
+                link.send(Msg::Ears(Ears::Fetching(p as f32 / 100.0)));
             }
-            let at = model();
-            std::fs::create_dir_all(at.parent().unwrap()).map_err(|e| e.to_string())?;
-            let part = at.with_extension("part");
-            std::fs::write(&part, b).and_then(|_| std::fs::rename(&part, &at)).map_err(|e| e.to_string())
-        };
-        let done = get();
+        });
         link.send(Msg::Ears(done.map_or_else(Ears::Failed, |_| ears())));
     });
 }

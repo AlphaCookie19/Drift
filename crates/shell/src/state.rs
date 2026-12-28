@@ -115,6 +115,10 @@ pub enum Field {
     Agenda,
     Timer,
     WifiPassword,
+    /// The key for live calls.
+    Gemini,
+    /// The key for DeepSeek.
+    DeepSeek,
     Town,
     Github,
     Calendar,
@@ -131,6 +135,13 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+}
+
+impl Field {
+    /// Nobody may read it over a shoulder, copy it, or hear it from a screen reader.
+    pub fn secret(self) -> bool {
+        matches!(self, Field::WifiPassword | Field::Gemini | Field::DeepSeek)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -223,7 +234,9 @@ pub enum Act {
     Report,
     /// Delete a setup.
     DropSetup(usize),
-    /// The real video in a small window.
+    /// Put a setup, and its apps on the bar, before the one above it.
+    RaiseSetup(usize),
+    /// Go to the tab that plays.
     Video,
     Slide(Slide),
     Result(usize),
@@ -256,6 +269,18 @@ pub enum Act {
     /// Begin to listen.
     Talk,
     TalkMute,
+    /// Remove the key for live calls.
+    ForgetKey,
+    ForgetDeepSeek,
+    /// With ChatGPT.
+    SignIn,
+    SignOut,
+    LookCodex,
+    /// This one does the work from now on.
+    Use(drift_core::config::Brains),
+    /// Look what Ollama has, or have it get a model.
+    LookModels,
+    GetModel,
     /// Begin to dictate, or be done with it.
     Dictate,
     /// Get what is needed for it.
@@ -410,6 +435,8 @@ pub struct State {
     pub badges: HashMap<isize, Rc<Bitmap>>,
     /// The numbers that were on the Windows taskbar before, by app, until the app sends a new one.
     pub counts: HashMap<String, u32>,
+    /// Notifications since the app was last in front, for apps that put no number on their icon.
+    pub news: HashMap<String, u32>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     pub wanted: RefCell<HashSet<String>>,
 
@@ -417,6 +444,20 @@ pub struct State {
     /// Notifications of the last hours, and whether somebody is here.
     pub missed: drift_core::missed::Missed,
     pub players: Vec<os::media::Player>,
+    /// The live call that goes on, and whether there is a key for one.
+    pub call: Option<crate::call::Shown>,
+    /// The setup whose apps are being dragged along the bar.
+    pub held_setup: Option<usize>,
+    pub gemini: bool,
+    pub deepseek: bool,
+    /// Is Codex there, and signed in?
+    pub codex: (bool, bool),
+    pub signing: bool,
+    /// What Ollama has, once it was asked, and how far a download is.
+    pub models: Option<crate::brain::Models>,
+    pub pulling: Option<f32>,
+    /// It listens for its name.
+    pub wakes: bool,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
@@ -557,7 +598,17 @@ impl State {
             wallpapers: vec![],
             recent: vec![],
             badges: HashMap::new(),
+            call: None,
+            held_setup: None,
+            wakes: false,
+            gemini: os::secret::there(crate::call::KEY),
+            deepseek: os::secret::there("deepseek"),
+            codex: crate::brain::codex_state(),
+            signing: false,
+            models: None,
+            pulling: None,
             counts: HashMap::new(),
+            news: HashMap::new(),
             missed: Default::default(),
             timer: None,
             tab: Tab::Stash,
@@ -650,11 +701,20 @@ impl State {
         b.all_screens && (b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
     }
     /// The app buttons of one screen.
+    /// The same, with those at the end that there is no room for on a bar of `n`.
+    pub fn tasks_fit(&self, monitor: isize, n: usize) -> Vec<Task> {
+        let tasks = self.tasks_on(monitor);
+        if self.cfg.bar.open_first {
+            drift_core::tasks::squeezed(tasks, n)
+        } else {
+            tasks
+        }
+    }
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
         let tasks =
             if self.own_only(monitor) { drift_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor)) } else { self.tasks.clone() };
         if self.cfg.bar.open_first {
-            drift_core::tasks::open_first(tasks)
+            drift_core::tasks::together(tasks, &self.cfg.setups)
         } else {
             tasks
         }
@@ -668,6 +728,20 @@ impl State {
         } else {
             own
         }
+    }
+    /// The sound of the app that plays, which has a volume of its own.
+    pub fn player_sound(&self) -> Option<&os::audio::Session> {
+        let t = self.track.as_ref()?;
+        let app = t.app.to_lowercase();
+        let windows = self.wins.iter().filter_map(|w| Some((self.owner.get(&w.hwnd)?.as_str(), w.aumid.as_str(), w.exe.as_str())));
+        let owner = drift_core::tasks::media_owner(&t.app, windows);
+        let of = |s: &&os::audio::Session| self.wins.iter().any(|w| w.exe.eq_ignore_ascii_case(&s.exe) && self.owner.get(&w.hwnd).map(String::as_str) == owner);
+        let named = |s: &&os::audio::Session| {
+            let name = os::util::file_stem(&s.exe).to_lowercase();
+            name.len() > 2 && app.contains(&name)
+        };
+        let all = || self.sound.sessions.iter().filter(|s| !s.exe.is_empty());
+        all().find(|s| owner.is_some() && of(s)).or_else(|| all().find(named))
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();

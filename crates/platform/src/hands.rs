@@ -4,7 +4,7 @@ use crate::eyes::Eyes;
 use crate::pointer::Pointer;
 use crate::util::{self, hwnd};
 use crate::{apps, files, keys, wins};
-use drift_core::deeds::{last, pick, runs, Deed, Places};
+use drift_core::deeds::{host, last, pick, runs, Deed, Places};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
@@ -102,14 +102,20 @@ impl Hands {
             Ok::<_, String>(w.title)
         };
         let deed = match d {
-            Deed::OpenApp(n) => {
+            Deed::OpenApp(n, new) => {
                 if self.apps.is_empty() {
                     self.apps = apps::installed();
                 }
                 let names: Vec<&str> = self.apps.iter().map(|a| a.name.as_str()).collect();
                 let i = pick(&names, &n).ok_or_else(|| format!("There is no app called {n}. Installed are: {}", names.iter().take(LINES).cloned().collect::<Vec<_>>().join(", ")))?;
                 app = self.apps[i].id.clone();
-                Deed::OpenApp(names[i].into())
+                let list = wins::Lister::default().list();
+                let windows: Vec<(isize, &str, &str)> = list.iter().map(|w| (w.hwnd, w.aumid.as_str(), w.exe.as_str())).collect();
+                let known: Vec<(&str, &str)> = self.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+                if !new {
+                    window = drift_core::tasks::open_already(&app, &windows, &known).first().copied().unwrap_or(0);
+                }
+                Deed::OpenApp(names[i].into(), new)
             }
             Deed::Show(t) => Deed::Show(find(&t, false)?),
             Deed::Close(t) => Deed::Close(find(&t, true)?),
@@ -172,7 +178,7 @@ impl Hands {
                 Deed::Move(self.all_given(&v)?, to)
             }
             Deed::Delete(v) => Deed::Delete(self.all_given(&v)?),
-            Deed::OpenSite(_)
+            Deed::OpenSite(..)
             | Deed::Windows
             | Deed::Find(_)
             | Deed::Media(_)
@@ -183,6 +189,7 @@ impl Hands {
             | Deed::Remind(..)
             | Deed::StartSetup(_)
             | Deed::SaveSetup(..)
+            | Deed::FillSetup(..)
             | Deed::Volume(..)
             | Deed::Brightness(_)
             | Deed::Bluetooth(_)
@@ -238,12 +245,25 @@ impl Hands {
     pub fn act(&mut self, r: &Ready) -> Done {
         let ok = |did: bool, t: &str| if did { Ok(t.to_string()) } else { Err("Windows did not do it".to_string()) };
         match &r.deed {
-            Deed::OpenApp(n) => {
+            Deed::OpenApp(..) if r.window != 0 => {
+                front(r.window)?;
+                self.now(r.window)
+            }
+            Deed::OpenApp(n, _) => {
                 let before = wins::Lister::default().list();
                 ok(apps::launch(&r.app, false), "")?;
                 self.arrived(&before, n)
             }
-            Deed::OpenSite(u) => {
+            Deed::OpenSite(u, new) => {
+                // Whoever is on a site already wants to stay in that tab, unless they said something else.
+                let same = |a: &str| host(&a.to_lowercase()) == host(&u.to_lowercase());
+                let here = [self.eyes.window, wins::foreground()].into_iter().filter(|w| *w != 0 && wins::exists(*w));
+                if let Some(w) = here.filter(|_| !new).find(|w| self.eyes.address(*w).is_some_and(|a| same(&a))) {
+                    return Err(format!(
+                        "Nothing was opened: this site is open already in “{}”. Go on in that tab: read the window, then press what is wanted, scroll to find it, or use the search field of the page.",
+                        wins::title(w)
+                    ));
+                }
                 let before = wins::Lister::default().list();
                 ok(util::open(u), "")?;
                 self.arrived(&before, "The browser")
@@ -347,6 +367,7 @@ impl Hands {
             | Deed::Remind(..)
             | Deed::StartSetup(_)
             | Deed::SaveSetup(..)
+            | Deed::FillSetup(..)
             | Deed::Brightness(_)
             | Deed::Bluetooth(_) => Err("Not here".into()),
             Deed::Rename(p, n) => {

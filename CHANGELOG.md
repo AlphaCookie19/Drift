@@ -3,6 +3,89 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates.
 What changed in Smooth before Drift began is in [docs/SMOOTH-CHANGELOG.md](docs/SMOOTH-CHANGELOG.md).
 
+## 0.10.0
+
+### New
+
+- Choose who does the work under Settings, AI: Claude or ChatGPT with your login, Gemini with the free Google key, DeepSeek with a key of its own, or a model that runs on your own computer with Ollama. The list says which are free, which are paid, and which need a key.
+- All of them have the same tools, and Drift asks before anything risky whoever it is.
+- App icons count notifications that came since you last looked at the app, for apps such as Slack that put no number there themselves.
+
+## 0.9.0
+
+### New
+
+- “Hey Drift” begins a call. A small model on your computer listens for it, and nothing is sent before it hears its name. Settings, AI, switches it off.
+- The line before the apps of a setup can be dragged along the bar, and the whole group moves with it.
+
+### Better
+
+- Nothing opens twice: apps and pages of a setup that are open already stay as they are, also browsers that are pinned with a profile, and “open Edge” brings the open window to the front. A second window comes only when you ask for one.
+- “Go mute” and “go on mute” always mean the microphone of the call, and pointing at the microphone shows the words.
+
+## 0.8.7
+
+### Different
+
+- On the bar the shortcuts stand first, then what is open, setup by setup. “Move up” in the settings of a setup changes which one comes first.
+
+## 0.8.6
+
+### New
+
+- The open apps of each setup stand together on the bar, with a line between the setups.
+- “Put Slack and Notion in start work” fills a setup by name.
+- Every app in a setup has a switch: whether it opens with the setup, or only stands with it on the bar.
+
+## 0.8.5
+
+### Better
+
+- Drift stays in the tab you are using. It opens a new one for a site only when that site is not in front, or when you ask for a new tab.
+- During a call it remembers everything that was said before in that call.
+
+## 0.8.4
+
+### New
+
+- While you are away, the button shows when you left as well, next to how long it has been. Back again, it says for ten seconds how long that was, and pointing at it tells from when to when.
+
+## 0.8.3
+
+### New
+
+- “Go on mute” in a call mutes the microphone. The button turns it on again.
+
+### Different
+
+- The button for being away says AFK instead of showing a moon.
+
+## 0.8.1
+
+### Better
+
+- In a call, “I am going away” and “I am back” do what the button on the bar does, at once, and the call goes on. The button now shows the words to say: “Mark me as AFK”.
+
+## 0.8.0
+
+### New
+
+- Live calls: press the wave button and just talk. Gemini listens and speaks, and Claude does what you ask for. Your words show as you say them. Before anything risky it asks, and only your own voice, or a click, can say yes. It needs a free key from Google: Settings, AI.
+
+### Different
+
+- The picture on the player pill opens the tab that plays. Drift does not open the small window of the browser any more.
+
+## 0.7.6
+
+### New
+
+- The player pill has a mute button and a slider for the volume of the app that plays. Scrolling over the pill changes it too.
+
+### Different
+
+- The browser's small window opens only when its picture on the pill is clicked, and never by itself.
+
 ## 0.7.5
 
 ### Different

@@ -4,7 +4,7 @@ use crate::state::*;
 use crate::ui::*;
 use drift_compose::painter::Shared;
 use drift_core::i18n::tr;
-use drift_core::talk::{Phase, Talk};
+use drift_core::talk::Phase;
 use drift_core::{rect, Rect};
 
 const W: f32 = 460.0;
@@ -22,6 +22,7 @@ fn high(sh: &Shared, s: &str, size: f32, w: f32) -> f32 {
 /// What to say about the state it is in.
 pub fn title(st: &State) -> &'static str {
     match &st.talk {
+        None if st.call.is_some() => tr("On a call"),
         _ if st.dictate == Dictate::On => tr("Listening"),
         _ if st.dictate == Dictate::Writing => tr("Writing it down"),
         None => tr("Talk to Drift"),
@@ -35,13 +36,14 @@ pub fn title(st: &State) -> &'static str {
         },
     }
 }
-fn said(t: Option<&Talk>) -> &str {
-    t.map(|t| t.said.as_str()).filter(|s| !s.is_empty()).unwrap_or(tr("Press the microphone and say what you want, or type it below. For example: open YouTube."))
+fn said(st: &State) -> &str {
+    let call = st.call.as_ref().map(|s| s.said.trim());
+    call.or(st.talk.as_ref().map(|t| t.said.as_str())).filter(|s| !s.is_empty()).unwrap_or(tr("Press the microphone and say what you want, or type it below. For example: open YouTube."))
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
     let (t, w) = (st.talk.as_ref(), W - 2.0 * PAD);
-    let mut h = PAD + HEAD + 34.0 + high(sh, said(t), 15.0, w - 32.0) + GAP;
+    let mut h = PAD + HEAD + 34.0 + high(sh, said(st), 15.0, w - 32.0) + GAP;
     if offers(st) {
         h += OFFER + GAP;
     }
@@ -69,13 +71,18 @@ pub fn draw(ui: &mut Ui) {
     ui.text(title(st), rect(head.x, head.y - 1.0, head.w, 22.0), 17.0, 600, c.text);
     ui.text(&crate::talk::model(st), rect(head.x, head.y + 20.0, head.w, 17.0), 12.0, 400, c.dim);
 
-    let words = said(t);
+    let words = said(st);
     let h = high(ui.p.shared(), words, 15.0, a.w - 32.0);
     let card = a.cut_top(34.0 + h);
     a.cut_top(GAP);
     ui.card(card);
     ui.text(tr("You said"), rect(card.x + 16.0, card.y + 9.0, card.w - 32.0, 16.0), 12.0, 400, c.dim);
-    ui.para(words, rect(card.x + 16.0, card.y + 26.0, card.w - 32.0, h), 15.0, if t.is_some_and(|t| !t.said.is_empty()) { c.text } else { c.dim });
+    ui.para(
+        words,
+        rect(card.x + 16.0, card.y + 26.0, card.w - 32.0, h),
+        15.0,
+        if t.is_some_and(|t| !t.said.is_empty()) || st.call.as_ref().is_some_and(|s| !s.said.trim().is_empty()) { c.text } else { c.dim },
+    );
 
     if offers(st) {
         offer(ui, a.cut_top(OFFER));
@@ -105,7 +112,7 @@ pub fn draw(ui: &mut Ui) {
                 ui.para(&q.what, q2.cut_top(h), 14.0, c.text);
                 let (hint, yes) = match q.word.filter(|_| q.sure) {
                     Some(w) => (
-                        tr("Sure? Press the button, or type “{}”").replace("{}", w),
+                        if st.call.is_some() { tr("Sure? Press the button, or say “{}”") } else { tr("Sure? Press the button, or type “{}”") }.replace("{}", w),
                         tr(match w {
                             "delete" => "Delete",
                             "send" => "Send",
@@ -114,7 +121,7 @@ pub fn draw(ui: &mut Ui) {
                             _ => "Move",
                         }),
                     ),
-                    None => (tr("Press Allow, or type yes").to_string(), tr("Allow")),
+                    None => (if st.call.is_some() { tr("Press Allow, or say yes") } else { tr("Press Allow, or type yes") }.to_string(), tr("Allow")),
                 };
                 ui.text(&hint, q2.cut_top(20.0), 12.0, 400, c.warn);
                 let mut row = q2.cut_bottom(34.0);
@@ -142,7 +149,10 @@ pub fn draw(ui: &mut Ui) {
         foot.cut_right(8.0);
     }
     // Being asked, it can be answered aloud as well.
-    if st.dictate != Dictate::Writing && t.is_none_or(|t| !t.busy() || asks) {
+    if st.call.is_some() {
+        mute(ui, foot.cut_right(foot_h), st.call.as_ref().is_some_and(|s| s.muted));
+        foot.cut_right(8.0);
+    } else if st.dictate != Dictate::Writing && t.is_none_or(|t| !t.busy() || asks) {
         dictate(ui, foot.cut_right(foot_h));
         foot.cut_right(8.0);
     }
@@ -194,5 +204,7 @@ pub fn mute(ui: &mut Ui, r: Rect, muted: bool) {
     let c = ui.c;
     ui.p.fill(r, r.h / 2.0, if muted { c.bad.alpha(0.24) } else { c.track });
     ui.p.icon(if muted { g::MIC_OFF } else { g::MIC }, r, (r.h * 0.42).min(16.0), if muted { c.bad } else { c.text });
-    ui.spot(r, if muted { tr("Unmute") } else { tr("Mute") }, r.h / 2.0, Act::TalkMute).role = Role::Toggle(muted);
+    let s = ui.spot(r, if muted { tr("Unmute") } else { tr("Mute") }, r.h / 2.0, Act::TalkMute);
+    // The words to say. Muted, it hears none.
+    (s.role, s.tip) = (Role::Toggle(muted), Some(if muted { tr("Press to unmute") } else { tr("Go mute") }.into()));
 }

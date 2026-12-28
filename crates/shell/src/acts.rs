@@ -49,6 +49,12 @@ impl App {
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
+                if matches!(w, What::Settings(Page::Ai)) {
+                    self.look_codex();
+                    if self.st.cfg.ai.brain == drift_core::config::Brains::Ollama {
+                        crate::brain::models(&self.link);
+                    }
+                }
                 let from = matches!(w, What::Windows(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
             }
@@ -61,8 +67,28 @@ impl App {
                 }
             }
             Act::Close => self.close(true),
-            Act::Talk => self.talk(),
+            Act::Talk => self.call(),
             Act::TalkMute => self.talk_mute(),
+            Act::ForgetKey => self.forget_key(),
+            Act::ForgetDeepSeek => self.forget_deepseek(),
+            Act::SignIn => {
+                self.st.signing = true;
+                crate::brain::codex_sign_in(&self.link);
+                self.dirty |= topic::VIEW;
+            }
+            Act::SignOut => {
+                crate::brain::codex_sign_out();
+                self.brain = None;
+                self.look_codex();
+            }
+            Act::LookCodex => self.look_codex(),
+            Act::Use(b) => self.use_brain(b),
+            Act::LookModels => crate::brain::models(&self.link),
+            Act::GetModel => {
+                self.st.pulling = Some(0.0);
+                crate::brain::get_model(&self.link);
+                self.dirty |= topic::VIEW;
+            }
             Act::Dictate => self.dictate(),
             Act::GetEars => {
                 self.st.ears = crate::hear::Ears::Fetching(0.0);
@@ -151,7 +177,6 @@ impl App {
 
             Act::Media(c) => {
                 if c == media::Cmd::Toggle {
-                    self.show_if_minimized();
                     // Do not wait for the player to answer.
                     if let Some(t) = &mut self.st.track {
                         (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
@@ -274,6 +299,14 @@ impl App {
                 self.copy(&text);
                 self.say(tr("Copied"), tr("Paste it where you want to send it."));
             }
+            Act::RaiseSetup(n) => {
+                self.set(|c| {
+                    if n > 0 && n < c.setups.len() {
+                        c.setups.swap(n, n - 1);
+                    }
+                });
+                self.setup_fields();
+            }
             Act::DropSetup(n) => {
                 // First what was being typed is kept, then the numbers behind it change.
                 self.set_field(None);
@@ -284,10 +317,11 @@ impl App {
                 });
                 self.setup_fields();
             }
-            Act::Video => match self.playing_window() {
-                Some(w) => self.pop_out(w, true),
-                None => self.no_video(),
-            },
+            Act::Video => {
+                let (windows, title) = (self.playing_windows(), self.st.track.as_ref().map(|t| t.title.clone()).unwrap_or_default());
+                wins::let_forward();
+                util::thread("tab", move || drift_platform::tabs::show(&windows, &title));
+            }
             Act::Result(i) => {
                 if let Some(h) = self.st.results.get(i).cloned() {
                     self.act(h.act, at);
@@ -341,7 +375,7 @@ impl App {
             }
             Act::Mixer => {
                 self.st.mixer ^= true;
-                let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
+                self.watch_sound(self.st.mixer);
                 self.dirty |= topic::SOUND;
             }
             Act::Mute => {
@@ -606,6 +640,8 @@ impl App {
                     self.timer(s, false);
                 }
             }
+            Field::Gemini => self.keep_key(),
+            Field::DeepSeek => self.keep_deepseek(),
             Field::WifiPassword => {
                 if let Some(ssid) = self.st.wifi_ask.take() {
                     let _ = self.to.net.send(net::Cmd::Connect(ssid, Some(self.st.draft(f).to_string())));
@@ -644,7 +680,7 @@ impl App {
                         clear(self);
                         self.set(|c| {
                             if let Some(s) = c.setups.get_mut(n).filter(|s| !s.items.iter().any(|w| w.open == open)) {
-                                s.items.push(drift_core::config::WorkItem { name, open })
+                                s.items.push(drift_core::config::WorkItem::new(&name, &open))
                             }
                         });
                     }
@@ -698,54 +734,30 @@ impl App {
         }
         self.dirty |= topic::EDIT | topic::VIEW;
     }
-    /// The browser window that plays: the one with the title of the video, or the only one there is.
-    pub fn playing_window(&self) -> Option<isize> {
-        let t = self.st.track.as_ref().filter(|t| t.in_browser())?;
+    /// The windows of the browser that plays.
+    fn playing_windows(&self) -> Vec<isize> {
+        let Some(t) = self.st.track.as_ref().filter(|t| t.in_browser()) else { return vec![] };
         let windows = self.st.wins.iter().filter_map(|w| Some((self.st.owner.get(&w.hwnd)?.as_str(), w.aumid.as_str(), w.exe.as_str())));
-        let app = drift_core::tasks::media_owner(&t.app, windows)?;
-        let own: Vec<_> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == app)).collect();
-        let named = own.iter().find(|w| !t.title.is_empty() && w.title.contains(&t.title));
-        named.or(own.first().filter(|_| own.len() == 1)).map(|w| w.hwnd)
+        let Some(app) = drift_core::tasks::media_owner(&t.app, windows) else { return vec![] };
+        self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == app)).map(|w| w.hwnd).collect()
     }
     /// No titles of windows or pages, and nothing anybody wrote: names of apps, and how things went.
     fn report(&self) -> String {
-        use drift_platform::{buttons, media, tray, video};
+        use drift_platform::{buttons, media, tray};
         let players = media::known().map_or("no answer".into(), |v| v.iter().map(|(a, on)| format!("{a}{}", if *on { " (playing)" } else { "" })).collect::<Vec<_>>().join(", "));
         let bar: Vec<String> = buttons::last().into_iter().map(|b| format!("  {} | {}", b.app, b.texts.join(" | "))).collect();
         format!(
-            "Drift {}\nGlass: {:?}, tint {:.2}, Windows transparency {}\nPlayers: {players}\nOn minimizing: {}\nSmall video: {}\nBadges received: {}, shown: {}, from before: {:?}\nWindows taskbar:\n{}\n",
+            "Drift {}\nGlass: {:?}, tint {:.2}, Windows transparency {}\nPlayers: {players}\nLive call: {}\nBadges received: {}, shown: {}, from before: {:?}\nWindows taskbar:\n{}\n",
             env!("CARGO_PKG_VERSION"),
             self.st.cfg.look.glass,
             self.st.cfg.look.tint,
             self.st.look.transparency,
-            self.away_log,
-            video::steps(),
+            self.call_log,
             tray::BADGES.load(std::sync::atomic::Ordering::Relaxed),
             self.st.badges.len(),
             self.st.counts,
             bar.join("\n")
         )
-    }
-    pub fn no_video(&mut self) {
-        self.say(tr("The browser did not show its small video"), tr("On YouTube, right-click the video twice and choose Picture in picture."));
-    }
-    /// Show the video of this browser window on its own, in the small window of the browser. `asked`: with a button.
-    pub fn pop_out(&mut self, window: isize, asked: bool) {
-        if self.popping.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) {
-            return;
-        }
-        self.popping = Some(Instant::now());
-        let link = self.link.clone();
-        util::thread("video", move || link.send(crate::jobs::Msg::Video(drift_platform::video::pop_out(window), asked)));
-    }
-    /// Play is pressed for a video that waits in a minimized browser: it should be seen, too.
-    pub fn show_if_minimized(&mut self) {
-        if !self.st.cfg.home.pop_out || self.st.track.as_ref().is_none_or(|t| t.playing) {
-            return;
-        }
-        if let Some(w) = self.playing_window().filter(|h| self.st.wins.iter().any(|w| w.hwnd == *h && w.minimized)) {
-            self.pop_out(w, false);
-        }
     }
     pub fn player(&mut self, c: media::Cmd) {
         let _ = self.to.media.send(c);

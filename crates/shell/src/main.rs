@@ -2,6 +2,7 @@
 mod acts;
 mod app;
 mod brain;
+mod call;
 mod clips;
 mod drop;
 mod guard;
@@ -23,6 +24,7 @@ mod ui;
 mod uia;
 mod update;
 mod views;
+mod wake;
 mod win;
 
 use drift_platform::{taskbar, util};
@@ -79,6 +81,7 @@ fn main() {
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
+        "--wake" => std::process::exit(!wake::run(arg(1)) as i32),
         "--hear" => std::process::exit(!hear::run(arg(1), arg(2)) as i32),
         "--version" => println!("{} {}", drift_core::APP, env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{HELP}"),

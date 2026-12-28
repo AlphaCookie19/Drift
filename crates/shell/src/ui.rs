@@ -50,6 +50,7 @@ pub mod g {
     pub const PASTE: char = '\u{E77F}';
     pub const CAMERA: char = '\u{E722}';
     pub const MIC: char = '\u{E720}';
+    pub const HANG_UP: char = '\u{E778}';
     pub const MIC_OFF: char = '\u{F781}';
     pub const SUN: char = '\u{E706}';
     pub const NIGHT: char = '\u{F08C}';
@@ -121,6 +122,8 @@ pub struct Spot {
     pub tip: Option<String>,
     /// Can be dragged along the bar.
     pub drag: Option<String>,
+    /// The line before the apps of that setup, which moves all of them.
+    pub group: Option<usize>,
     /// Something of the stash that can be dragged into other programs.
     pub take: Option<u64>,
     /// The sprite that gives way when this is pressed.
@@ -241,6 +244,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             value: 0.0,
             tip: None,
             drag: None,
+            group: None,
             take: None,
             pic: None,
         });
@@ -327,7 +331,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         let empty = Default::default();
         let t = self.st.drafts.get(&f).unwrap_or(&empty);
         let on = self.st.field == Some(f);
-        let secret = f == Field::WifiPassword;
+        let secret = f.secret();
         let mask = |s: String| if secret { "•".repeat(s.chars().count()) } else { s };
         let shown = mask(if on { t.display_text() } else { t.text.clone() });
         if shown.is_empty() {

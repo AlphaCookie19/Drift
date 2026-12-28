@@ -17,8 +17,10 @@ pub enum Care {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Deed {
-    OpenApp(String),
-    OpenSite(String),
+    /// And whether the user wants another window of it, although one is open.
+    OpenApp(String, bool),
+    /// And whether the user asked for a tab of its own, although that site is in front already.
+    OpenSite(String, bool),
     Windows,
     Show(String),
     Close(String),
@@ -52,6 +54,9 @@ pub enum Deed {
     StartSetup(String),
     /// Take what is open now for that. The model does not get to say what it is.
     SaveSetup(String, Vec<WorkItem>),
+    /// The same with what the user names. Whether that is added to what is in it, and whether it
+    /// opens with the setup or only stands with it on the bar.
+    FillSetup(String, Vec<String>, bool, bool),
     /// What is in a window.
     Read(String),
     /// Something in the window that was read last, by its number.
@@ -261,16 +266,8 @@ pub fn tools() -> Value {
     };
     let paths = json!({"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": FILES, "description": "Full paths"});
     json!([
-        one(
-            "open_app",
-            "Start a program installed on this computer and wait for its window. Returns what is in it, with numbers. One that is already open is better brought to the front with show_window.",
-            &[("name", "Its name, such as Spotify")]
-        ),
-        one(
-            "open_site",
-            "Open a web page in the user's browser and wait for it. Returns what is on it, with numbers. Also the best way to search a site: open the address of its search results directly.",
-            &[("url", "Full address, starting with https://")]
-        ),
+        json!({"name": "open_app", "description": "Start a program installed on this computer and wait for its window. One that is open already comes to the front instead, and no second window opens. Returns what is in it, with numbers.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "Its name, such as Spotify"}, "new_window": {"type": "boolean", "description": "true only when the user asked for another or a new window in so many words"}}, "required": ["name"]}}),
+        json!({"name": "open_site", "description": "Open a web page in a new tab of the user's browser and wait for it. Returns what is on it, with numbers. Only for a site that is not in front already: there, go on in the tab that is open, with read_window, press, fill and scroll. For a site that is not open the best way to search it is the address of its search results.", "inputSchema": {"type": "object", "properties": {"url": {"type": "string", "description": "Full address, starting with https://"}, "new_tab": {"type": "boolean", "description": "true only when the user asked for a new tab in so many words"}}, "required": ["url"]}}),
         one("read_window", "What can be pressed or filled in a window now, with numbers. Waits until it has finished loading.", &[("window", "Title of the window, or a part of it")]),
         json!({"name": "press", "description": "Press a link, button or entry in the window that was read last. Returns what is there afterwards, with new numbers. Drift asks the user first when it matters.", "inputSchema": {"type": "object", "properties": {"number": {"type": "integer", "description": "Its number in the latest list"}}, "required": ["number"]}}),
         json!({"name": "fill", "description": "Replace the text of a field in the window that was read last, and press Enter if wanted. Returns what is there afterwards, with new numbers. Drift asks the user first unless it is a search field.", "inputSchema": {"type": "object", "properties": {"number": {"type": "integer", "description": "Its number in the latest list"}, "text": {"type": "string", "description": "One line of text"}, "enter": {"type": "boolean"}}, "required": ["number", "text", "enter"]}}),
@@ -298,9 +295,10 @@ pub fn tools() -> Value {
         one("stop_timer", "End the countdown on the bar.", &[]),
         one("remind", "Remind the user of something at a certain time today or later.", &[("what", "A few words"), ("when", "Local date and time as YYYY-MM-DD HH:MM")]),
         json!({"name": "what_did_i_miss", "description": "The notifications of the user's apps. For questions such as what did I miss, what happened in the past hour, or do I have messages.", "inputSchema": {"type": "object", "properties": {"hours": {"type": "number", "description": "How far back, up to 24. Leave it out for the time since the user went away."}}}}),
-        json!({"name": "mark_away", "description": "Mark the user as away from the keyboard (AFK), or as back.", "inputSchema": {"type": "object", "properties": {"away": {"type": "boolean"}}, "required": ["away"]}}),
+        json!({"name": "mark_away", "description": "The “Mark me as AFK” button in the taskbar: shows that the user is away from the keyboard (AFK), or is back. For I am going away, be right back, brb, stepping out, lunch, and for I am back.", "inputSchema": {"type": "object", "properties": {"away": {"type": "boolean"}}, "required": ["away"]}}),
         one("start_setup", "Open everything in one of the user's saved setups. For requests such as “start work”. The names are given with each request.", &[("name", "The words of the setup, such as start work")]),
         one("save_setup", "Save the apps and web pages that are open now as a setup, in place of the one with that name if there is one. For requests such as “save this as my video setup”. The user is asked first.", &[("name", "What the user will say to open it, such as start video")]),
+        json!({"name": "fill_setup", "description": "Say which apps and web pages belong to a setup, by their names, whether they are open or not. For requests such as “put Slack and Notion in start work” or “add Spotify to my personal setup”. The user is asked first.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "What the user says to open it, such as start work"}, "apps": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": FILES, "description": "Names of installed apps, or addresses of web pages"}, "add": {"type": "boolean", "description": "true: next to what is in it. false: instead of that"}, "opens": {"type": "boolean", "description": "false when these should only be grouped on the bar and not open with the setup. An app that is in it already can be changed this way, with add true"}}, "required": ["name", "apps", "add"]}}),
         one("rename_file", "Give a file or folder a new name in the same folder. The user is asked first.", &[("path", "Full path"), ("name", "New name, with its ending")]),
         json!({"name": "move_files", "description": "Move files or folders into another folder that exists. The user is asked twice first.", "inputSchema": {"type": "object", "properties": {"paths": paths, "to": {"type": "string", "description": "Full path of the folder"}}, "required": ["paths", "to"]}}),
         json!({"name": "delete_files", "description": "Put files or folders into the Recycle Bin. The user is asked twice first.", "inputSchema": {"type": "object", "properties": {"paths": paths}, "required": ["paths"]}}),
@@ -337,8 +335,8 @@ impl Deed {
             }
         };
         Ok(match tool {
-            "open_app" => Deed::OpenApp(text("name")?),
-            "open_site" => Deed::OpenSite(site(&text("url")?)?),
+            "open_app" => Deed::OpenApp(text("name")?, args["new_window"] == true),
+            "open_site" => Deed::OpenSite(site(&text("url")?)?, args["new_tab"] == true),
             "list_windows" => Deed::Windows,
             "show_window" => Deed::Show(text("title")?),
             "close_window" => Deed::Close(text("title")?),
@@ -395,6 +393,13 @@ impl Deed {
             "what_did_i_miss" => Deed::Missed(args["hours"].as_f64()),
             "mark_away" => Deed::Away(args["away"].as_bool().ok_or("away is missing")?),
             "start_setup" => Deed::StartSetup(line(text("name")?)?),
+            "fill_setup" => {
+                let all: Vec<String> = args["apps"].as_array().into_iter().flatten().filter_map(|a| Some(a.as_str()?.trim().to_string())).filter(|a| !a.is_empty()).take(FILES).collect();
+                if all.is_empty() {
+                    return Err("apps is missing".into());
+                }
+                Deed::FillSetup(crate::config::Setup::words(&line(text("name")?)?), all, args["add"] == true, args["opens"] != false)
+            }
             "save_setup" => Deed::SaveSetup(crate::config::Setup::words(&line(text("name")?)?), vec![]),
             "rename_file" => {
                 let name = text("name")?;
@@ -411,8 +416,8 @@ impl Deed {
     /// Anything new has to be sorted in here before it compiles.
     pub fn care(&self) -> Care {
         match self {
-            Deed::OpenApp(_)
-            | Deed::OpenSite(_)
+            Deed::OpenApp(..)
+            | Deed::OpenSite(..)
             | Deed::Windows
             | Deed::Show(_)
             | Deed::Find(_)
@@ -432,7 +437,7 @@ impl Deed {
             Deed::Slide(_, _, t) => t.slide(),
             Deed::Press(_, t) => t.press(),
             Deed::Fill(_, _, enter, t) => t.fill(*enter),
-            Deed::Bluetooth(_) | Deed::SaveSetup(..) | Deed::Close(_) | Deed::Type(..) | Deed::Rename(..) => Care::Yes,
+            Deed::Bluetooth(_) | Deed::SaveSetup(..) | Deed::FillSetup(..) | Deed::Close(_) | Deed::Type(..) | Deed::Rename(..) => Care::Yes,
             Deed::Move(..) => Care::Word("move"),
             Deed::Delete(_) => Care::Word("delete"),
         }
@@ -440,8 +445,8 @@ impl Deed {
     /// What is seen while it is done.
     pub fn step(&self) -> String {
         match self {
-            Deed::OpenApp(n) => format!("Opening {n}"),
-            Deed::OpenSite(u) => format!("Opening {}", host(u)),
+            Deed::OpenApp(n, _) => format!("Opening {n}"),
+            Deed::OpenSite(u, _) => format!("Opening {}", host(u)),
             Deed::Windows => "Looking at the open windows".into(),
             Deed::Show(t) => format!("Switching to {t}"),
             Deed::Close(t) => format!("Closing {t}"),
@@ -470,7 +475,7 @@ impl Deed {
             Deed::Slide(_, v, t) => format!("Moving {} to {v:.0}%", t.name),
             Deed::Arrange(w, s) => format!("{} {w}", ["Minimizing", "Maximizing", "Restoring"][*s as usize]),
             Deed::StartSetup(n) => format!("Opening “{n}”"),
-            Deed::SaveSetup(n, _) => format!("Saving “{n}”"),
+            Deed::SaveSetup(n, _) | Deed::FillSetup(n, ..) => format!("Saving “{n}”"),
             Deed::Read(w) => format!("Reading {w}"),
             Deed::Press(_, t) => format!("Pressing {}", t.name),
             Deed::Fill(_, t, ..) => format!("Typing {t}"),
@@ -487,7 +492,15 @@ impl Deed {
             Deed::Bluetooth(on) => format!("Switch Bluetooth {}?{}", if *on { "on" } else { "off" }, if *on { "" } else { "\nA wireless mouse, keyboard or headset would stop working." }),
             Deed::Keys(w, c, n) => format!("Press {}{} in “{w}”?", c.text(), if *n > 1 { format!(" {n} times") } else { String::new() }),
             Deed::Slide(_, v, t) => format!("Move “{}” in “{}” to {v:.0}%?", t.name, t.window),
-            Deed::SaveSetup(n, v) => format!("Open these whenever you say “{n}”?\n{}", v.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(", ")),
+            Deed::FillSetup(n, v, ..) => format!("Open these whenever you say “{n}”?\n{}", v.join(", ")),
+            Deed::SaveSetup(n, v) => {
+                let names = |on: bool| v.iter().filter(|i| i.opens == on).map(|i| i.name.as_str()).collect::<Vec<_>>().join(", ");
+                match (names(true), names(false)) {
+                    (a, b) if b.is_empty() => format!("Open these whenever you say “{n}”?\n{a}"),
+                    (a, b) if a.is_empty() => format!("Keep these together on the bar as “{n}”, without opening them?\n{b}"),
+                    (a, b) => format!("Open these whenever you say “{n}”?\n{a}\nOnly grouped on the bar: {b}"),
+                }
+            }
             Deed::Type(w, t) => format!("Type this into “{w}”?\n{t}"),
             Deed::Press(_, t) => format!("Press “{}” in “{}”?", t.name, t.window),
             Deed::Fill(_, text, enter, t) => format!("Type this into “{}” in “{}”{}?\n{text}", t.name, t.window, if *enter { " and press Enter" } else { "" }),
@@ -531,22 +544,6 @@ pub fn host(u: &str) -> &str {
     let u = u.split_once("://").map_or(u, |x| x.1);
     let u = u.split(['/', '?', '#']).next().unwrap_or(u);
     u.strip_prefix("www.").unwrap_or(u)
-}
-/// The id of the video a page on YouTube shows.
-pub fn youtube(u: &str) -> Option<String> {
-    let rest = u.split_once("://").map_or(u, |x| x.1);
-    let at = host(rest).trim_start_matches("m.").trim_start_matches("music.");
-    let path = rest.split_once('/')?.1;
-    let id = match at {
-        "youtu.be" => path,
-        "youtube.com" => match path.split_once('/') {
-            Some(("shorts" | "live" | "embed", id)) => id,
-            _ => path.strip_prefix("watch?")?.split(['&', '#']).find_map(|p| p.strip_prefix("v="))?,
-        },
-        _ => return None,
-    };
-    let id = id.split(['?', '&', '#', '/']).next()?;
-    (id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')).then(|| id.to_string())
 }
 /// Only web pages: other addresses start programs.
 pub fn site(u: &str) -> Result<String, String> {
@@ -657,32 +654,8 @@ mod tests {
         Places { home: r"C:\Users\Jay".into(), system: "C:".into(), fixed: vec![r"C:\Users\Jay\Downloads".into(), r"C:\Users\Jay\OneDrive\Desktop".into()] }
     }
     #[test]
-    fn a_video_is_known_by_its_address() {
-        let id = Some("dQw4w9WgXcQ".to_string());
-        for u in [
-            "youtube.com/watch?v=dQw4w9WgXcQ",
-            "https://www.youtube.com/watch?list=PL1&v=dQw4w9WgXcQ&t=42s",
-            "youtu.be/dQw4w9WgXcQ?t=3",
-            "m.youtube.com/shorts/dQw4w9WgXcQ",
-            "https://youtube.com/live/dQw4w9WgXcQ?si=x",
-        ] {
-            assert_eq!(youtube(u), id, "{u}");
-        }
-        for u in [
-            "youtube.com",
-            "youtube.com/@someone",
-            "youtube.com/watch?v=short",
-            "youtube.com/watch?v=dQw4w9WgX'Q",
-            "example.com/watch?v=dQw4w9WgXcQ",
-            "youtube.com.example.com/watch?v=dQw4w9WgXcQ",
-            "",
-        ] {
-            assert_eq!(youtube(u), None, "{u}");
-        }
-    }
-    #[test]
     fn every_tool_is_understood() {
-        let args = json!({"name": "a.txt", "url": "https://a.b", "title": "a", "words": "a", "path": "a", "window": "a", "text": "a", "action": "next", "of": "computer", "percent": 10, "on": true, "page": "sound", "keys": "up", "number": 1, "minutes": 25, "what": "a", "when": "2026-01-31 15:00", "focus": true, "away": true, "hours": 1, "enter": true, "direction": "down", "paths": ["a"], "to": "b"});
+        let args = json!({"name": "a.txt", "url": "https://a.b", "title": "a", "words": "a", "path": "a", "window": "a", "text": "a", "action": "next", "of": "computer", "percent": 10, "on": true, "page": "sound", "keys": "up", "number": 1, "minutes": 25, "what": "a", "when": "2026-01-31 15:00", "focus": true, "away": true, "apps": ["a"], "add": true, "hours": 1, "enter": true, "direction": "down", "paths": ["a"], "to": "b"});
         for t in tools().as_array().unwrap() {
             let name = t["name"].as_str().unwrap();
             let mut args = args.clone();
@@ -745,7 +718,7 @@ mod tests {
     #[test]
     fn only_web_pages_open() {
         let go = |u: &str| Deed::read("open_site", &json!({"url": u}));
-        assert_eq!(go("youtube.com"), Ok(Deed::OpenSite("https://youtube.com".into())));
+        assert_eq!(go("youtube.com"), Ok(Deed::OpenSite("https://youtube.com".into(), false)));
         assert_eq!(go("https://www.youtube.com/results?search_query=lo+fi").unwrap().step(), "Opening youtube.com");
         for bad in ["file:///C:/a.exe", "ms-settings:", "javascript:alert(1)", "https://good.com@evil.com/", "https://", "https://a b", "\\\\server\\x"] {
             assert!(go(bad).is_err(), "{bad}");

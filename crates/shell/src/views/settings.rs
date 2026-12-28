@@ -17,6 +17,9 @@ const NAV: f32 = 216.0;
 const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
 
+/// The installer of OpenAI, as their page has it.
+const GET_CODEX: &str = "irm https://chatgpt.com/codex/install.ps1 | iex";
+
 fn page(p: Page) -> (char, &'static str) {
     match p {
         Page::General => (g::SETTINGS, tr("General")),
@@ -27,7 +30,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Alerts => (g::BELL, tr("Notifications")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
         Page::Setups => (g::WINDOW, tr("Setups")),
-        Page::Ai => (g::BOLT, tr("AI limits")),
+        Page::Ai => (g::BOLT, tr("AI")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
@@ -125,6 +128,15 @@ impl List<'_, '_, '_> {
             self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, act);
         }
     }
+    /// A switch with a button behind it.
+    fn switch_and(&mut self, title: &str, sub: &str, on: bool, act: Act, label: &str, more: Act) {
+        let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
+        if let Some(r) = self.card(title, sub, 44.0 + 14.0 + w) {
+            let b = rect(r.right() - ROW_PAD - w, r.cy() - 16.0, w, 32.0);
+            self.ui.toggle(rect(r.x, r.y, b.x - r.x - 6.0, r.h), 8.0, ROW_RADIUS, on, title, act);
+            self.ui.button(b, None, label, Kind::Normal, more).detail = title.into();
+        }
+    }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
         self.choose(title, sub, &items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect::<Vec<_>>());
     }
@@ -202,7 +214,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
-        Island::Ai => tr("AI limits"),
+        Island::Ai => tr("AI"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Player => tr("Player"),
@@ -300,7 +312,7 @@ fn rows(l: &mut List, p: Page) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
             l.section(tr("Apps"));
-            l.toggle(tr("Open apps together"), tr("What is open stands first, with a line before the rest"), cfg.bar.open_first, |c| c.bar.open_first ^= true);
+            l.toggle(tr("Open apps together"), tr("Shortcuts first, then what is open, with a line between your setups"), cfg.bar.open_first, |c| c.bar.open_first ^= true);
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
             if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
                 let size = cfg.bar.icon_size;
@@ -320,7 +332,6 @@ fn rows(l: &mut List, p: Page) {
         Page::Home => {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
-            l.toggle(tr("Small video"), tr("When you minimize a browser that plays, the video goes on in the small window of the browser"), cfg.home.pop_out, |c| c.home.pop_out ^= true);
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
@@ -423,14 +434,20 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
         }
         Page::Setups => {
-            l.note(tr("A setup opens apps and websites together. Say its words to Drift, and all of it opens. To fill one quickly, open what you need and say “save this as my work setup”."));
+            l.note(tr("A setup opens apps and websites together. Say its words to Drift, and all of it opens. On the bar, the open apps of a setup stand together, also those that are switched off here. To fill one quickly, say “put Slack and Notion in start work”, or open what you need and say “save this as my work setup”."));
             for (n, s) in cfg.setups.iter().enumerate() {
                 l.section(&format!("“{}”", s.say));
                 l.field_and(tr("What you say"), "", Field::Say(n), "start work", tr("Delete"), Act::DropSetup(n));
                 for w in &s.items {
                     let gone = w.open.clone();
                     let drop: Change = Rc::new(move |c| c.setups.iter_mut().skip(n).take(1).for_each(|s| s.items.retain(|x| x.open != gone)));
-                    l.button(&w.name, if w.site() { tr("Website") } else { tr("App") }, tr("Remove"), Act::Set(drop));
+                    let this = w.open.clone();
+                    let turn: Change = Rc::new(move |c| c.setups.iter_mut().skip(n).take(1).for_each(|s| s.items.iter_mut().filter(|x| x.open == this).for_each(|x| x.opens ^= true)));
+                    let sub = if w.opens { tr("Opens when you say it") } else { tr("Only grouped on the bar") };
+                    l.switch_and(&w.name, sub, w.opens, Act::Set(turn), tr("Remove"), Act::Set(drop));
+                }
+                if n > 0 {
+                    l.button(tr("Order on the bar"), tr("Its apps stand before those of the setup above"), tr("Move up"), Act::RaiseSetup(n));
                 }
                 l.field_and(tr("Add to it"), tr("The name of an app, or an address"), Field::Work(n), "Slack", tr("Add"), Act::Submit(Field::Work(n)));
             }
@@ -438,6 +455,69 @@ fn rows(l: &mut List, p: Page) {
             l.field_and(tr("What you want to say"), tr("Such as “start personal” or “start video”"), Field::NewSetup, "start personal", tr("Add"), Act::Submit(Field::NewSetup));
         }
         Page::Ai => {
+            l.section(tr("Who does the work"));
+            let used = cfg.ai.brain;
+            let local = tr("Ollama. Runs on this computer, and nothing leaves it");
+            for (b, title, sub) in [
+                (Brains::Claude, format!("Claude  ·  {}", tr("Paid plan, login")), tr("Uses your login of Claude Code. The best at longer tasks")),
+                (Brains::ChatGpt, format!("ChatGPT  ·  {}", tr("Free or paid plan, login")), tr("Uses your ChatGPT login through Codex. How much is free is up to OpenAI")),
+                (Brains::Google, format!("Gemini  ·  {}", tr("Free, API key")), tr("Uses the same Google key as live calls. What it reads goes to Google")),
+                (Brains::DeepSeek, format!("DeepSeek  ·  {}", tr("Paid, API key")), tr("Paid by use. What it reads goes to DeepSeek in China")),
+                (Brains::Ollama, format!("{}  ·  {}", tr("Offline"), tr("Free, on this computer")), local),
+            ] {
+                l.button(&title, sub, if used == b { tr("In use") } else { tr("Use") }, if used == b { Act::None } else { Act::Use(b) });
+            }
+            match used {
+                Brains::Claude => {}
+                Brains::ChatGpt => {
+                    let (there, signed) = st.codex;
+                    if !there {
+                        l.button(tr("1. Get Codex"), tr("Copies a command from OpenAI. Paste it into PowerShell and press Enter"), tr("Copy"), Act::Copy(GET_CODEX.into()));
+                        l.button(tr("2. When it is done"), tr("Then you can sign in here"), tr("Look again"), Act::LookCodex);
+                    } else if st.signing {
+                        l.row(tr("Sign in on the page in your browser"), tr("Then come back here"), 0.0);
+                    } else if signed {
+                        l.button(tr("ChatGPT login"), tr("Kept on this computer, for Drift only"), tr("Sign out"), Act::SignOut);
+                    } else {
+                        l.button(tr("ChatGPT login"), tr("Opens ChatGPT in your browser"), tr("Sign in"), Act::SignIn);
+                    }
+                }
+                Brains::Google if st.gemini => l.note(tr("With a free key Google may use what it gets to improve its products, and people may read it. Keep work and private things out of it.")),
+                Brains::Google => l.note(tr("It needs the free Google key. Paste it under Live call, just below.")),
+                Brains::DeepSeek if st.deepseek => l.button(tr("DeepSeek key"), tr("Saved on this computer, encrypted by Windows"), tr("Remove"), Act::ForgetDeepSeek),
+                Brains::DeepSeek => {
+                    l.button(tr("1. Get a key"), tr("Opens DeepSeek. Create a key there and copy it"), tr("Open"), Act::Url("https://platform.deepseek.com/api_keys".into()));
+                    l.field_and(tr("2. Paste it here"), tr("It is kept on this computer only"), Field::DeepSeek, tr("Key"), tr("Save"), Act::Submit(Field::DeepSeek));
+                }
+                Brains::Ollama => match (&st.models, st.pulling) {
+                    (_, Some(p)) => drop(l.row(drift_core::agent::SUGGESTED, &format!("{} {:.0}%", tr("Ollama is fetching it:"), p * 100.0), 0.0)),
+                    (Some(Some(v)), _) => {
+                        for m in v {
+                            let (on, to) = (cfg.ai.local_model == *m, m.clone());
+                            l.switch(m, if on { tr("This one is used") } else { "" }, on, Act::Set(Rc::new(move |c| c.ai.local_model = to.clone())));
+                        }
+                        if !v.iter().any(|m| m == drift_core::agent::SUGGESTED) {
+                            l.button(tr("Get the suggested model"), tr("qwen3.5:9b, 6.6 GB. Good for a graphics card with 12 GB"), tr("Get it"), Act::GetModel);
+                        }
+                        l.button(tr("Models"), tr("After adding one in Ollama"), tr("Look again"), Act::LookModels);
+                    }
+                    _ => {
+                        l.button(tr("1. Install Ollama"), tr("Opens its website. If you have it already, open it from the Start menu"), tr("Open"), Act::Url("https://ollama.com/download".into()));
+                        l.button(tr("2. When it is running"), tr("Then the models show up here"), tr("Look again"), Act::LookModels);
+                    }
+                },
+            }
+            l.section(tr("Live call"));
+            if st.gemini {
+                l.button(tr("Google key"), tr("Saved on this computer, encrypted by Windows"), tr("Remove"), Act::ForgetKey);
+            } else {
+                l.button(tr("1. Get a free key"), tr("Opens Google AI Studio. Press Create API key there and copy it"), tr("Open"), Act::Url("https://aistudio.google.com/apikey".into()));
+                l.field_and(tr("2. Paste it here"), tr("It is kept on this computer only"), Field::Gemini, tr("Key"), tr("Save"), Act::Submit(Field::Gemini));
+            }
+            let voices = [(tr("Kore, a woman"), "Kore"), (tr("Aoede, a woman"), "Aoede"), (tr("Puck, a man"), "Puck"), (tr("Charon, a man"), "Charon")];
+            l.toggle(tr("“Hey Drift”"), tr("Listens for its name on this computer, and sends nothing until it hears it"), cfg.ai.wake, |c| c.ai.wake ^= true);
+            l.pick(tr("Voice"), tr("Changes with the next call"), &voices.map(|(n, v)| (n, cfg.ai.voice == v, Rc::new(move |c: &mut Config| c.ai.voice = v.into()) as Change)));
+            l.note(tr("During a call your voice, and the results of what Drift does for you, go to Google. With a free key Google may use them to improve its products, and people may read them, so keep private things out of calls. Your screen is never sent to Google."));
             l.section(tr("Where the numbers come from"));
             match st.found.t3 {
                 Some(n) => {

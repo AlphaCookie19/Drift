@@ -8,6 +8,8 @@ Where to look for what. [DESIGN.md](DESIGN.md) explains how the parts work toget
 |---|---|
 | What the assistant can do, and what it has to ask for first | `crates/core/src/deeds.rs` |
 | What Claude is told about Drift, and what it is asked | `crates/core/src/brain.rs` |
+| ChatGPT, through Codex | `crates/core/src/codex.rs`, `run_codex` in `crates/shell/src/brain.rs` |
+| The other AIs: their addresses, models and limits | `crates/core/src/agent.rs`, `run_other` in `crates/shell/src/brain.rs` |
 | How each of those things is done in Windows | `crates/platform/src/hands.rs` |
 | How it reads and presses what is in a window | `crates/platform/src/eyes.rs` |
 | Dictation: the speech model, and when it listens | `crates/core/src/hearing.rs`, `crates/shell/src/hear.rs` |
@@ -23,7 +25,11 @@ Where to look for what. [DESIGN.md](DESIGN.md) explains how the parts work toget
 | “What did I miss?”, and being away | `crates/core/src/missed.rs` |
 | Numbers that were on the Windows taskbar before | `crates/platform/src/buttons.rs` |
 | Badges on app icons, and the icons next to the clock | `crates/platform/src/tray.rs` |
-| The small window with the video | `crates/platform/src/video.rs` |
+| Live calls: what is said to Gemini, and what counts as a yes | `crates/core/src/live.rs` |
+| “Hey Drift” | `crates/shell/src/wake.rs`, and what counts as it in `crates/core/src/hearing.rs` |
+| Live calls: how they run | `crates/shell/src/call.rs` |
+| Live calls: microphone and speakers | `crates/platform/src/voice.rs` |
+| Going to the tab that plays | `crates/platform/src/tabs.rs` |
 | Setups such as “start work” | `Setup` in `crates/core/src/config.rs`, `start_setup` in `crates/shell/src/brain.rs` |
 | Time zones of the second clock | `crates/core/src/zones.rs` |
 | Where updates come from | `REPO` in `crates/core/src/release.rs` |

@@ -25,8 +25,6 @@ pub enum Msg {
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
-    /// Whether the browser shows its small window with the video now, and whether that was asked for with a button.
-    Video(bool, bool),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     Net(os::net::Net),
@@ -61,7 +59,19 @@ pub enum Msg {
     Release(crate::update::Answer),
     /// From the assistant with this number.
     Brain(u32, crate::brain::Event),
+    /// From the call with this number.
+    Call(u32, crate::call::Event),
     Ears(crate::hear::Ears),
+    /// What Ollama has, how far a download of it is, and what went wrong with it.
+    Models(crate::brain::Models),
+    ModelComes(Option<f32>),
+    ModelFailed(String),
+    /// With ChatGPT.
+    SignedIn(Result<(), String>),
+    /// It was called by its name. `false`: nobody can listen for that now.
+    Woken(bool),
+    /// Whether the model for that has arrived.
+    WakeModel(bool),
     /// The dictation with this number is over; its text follows.
     Recorded(u32),
     Heard(u32, Result<Option<String>, String>),

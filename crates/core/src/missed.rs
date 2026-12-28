@@ -9,6 +9,8 @@ pub const QUIET: i64 = 300;
 const LEFT: i64 = 60;
 /// How recent the last movement is when somebody is back.
 const BACK: i64 = 8;
+/// How long the button says how long it was.
+pub const GREET: i64 = 10;
 const KEEP: i64 = 24 * 3600;
 const MOST: usize = 300;
 const LONG: usize = 220;
@@ -30,7 +32,7 @@ pub struct Missed {
     items: VecDeque<Item>,
     pub away: Option<Away>,
     /// The last time somebody was away, from when to when.
-    last: Option<(i64, i64)>,
+    pub last: Option<(i64, i64)>,
 }
 impl Missed {
     /// All times are local. What was said twice within a moment is kept once.
@@ -60,6 +62,10 @@ impl Missed {
             }
             _ => {}
         }
+    }
+    /// How long somebody was away, for a moment after they have come back.
+    pub fn just_back(&self, now: i64) -> Option<i64> {
+        self.last.filter(|l| self.away.is_none() && (0..GREET).contains(&(now - l.1))).map(|l| l.1 - l.0)
     }
     /// `idle`: seconds without a mouse or a key. When somebody has just come back, how much there was in the meantime.
     pub fn look(&mut self, now: i64, idle: i64) -> Option<usize> {
@@ -126,6 +132,9 @@ mod tests {
         m.mark(NINE + 300, true);
         m.mark(NINE + 400, false);
         assert!(m.away.is_none());
+        assert_eq!((m.just_back(NINE + 400), m.just_back(NINE + 409), m.just_back(NINE + 410)), (Some(100), Some(100), None));
+        m.mark(NINE + 405, true);
+        assert_eq!(m.just_back(NINE + 405), None);
     }
     #[test]
     fn only_what_is_recent_is_kept() {

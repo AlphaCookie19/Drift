@@ -1,10 +1,10 @@
-//! Talking to the assistant: dictated or typed. A live call comes next.
+//! Talking to the assistant: dictated or typed. For a live call see `call.rs`.
 use crate::app::{App, Tick};
-use crate::brain::{Brain, Event};
+use crate::brain::Event;
 use crate::hear::{Dictate, Ears, Take};
 use crate::state::*;
 use crate::views::topic;
-use drift_core::config::Island;
+use drift_core::config::{Brains, Island};
 use drift_core::deeds::Media;
 use drift_core::i18n::tr;
 use drift_core::store::OwnEvent;
@@ -15,10 +15,10 @@ const REST: u64 = 12_000;
 /// Nobody answered: then it is a no.
 const PATIENCE: u64 = 60_000;
 /// How long it remembers what was said, and stays in memory.
-const REMEMBERS: u64 = 5 * 60_000;
+pub const REMEMBERS: u64 = 5 * 60_000;
 
 impl App {
-    /// The talk button was pressed. There is no live call yet, so it is about typing.
+    /// Show the conversation, to read or to type.
     pub fn talk(&mut self) {
         if matches!(&self.st.talk, Some(t) if !t.busy()) {
             self.st.talk = None;
@@ -31,6 +31,9 @@ impl App {
     }
     /// The key for it was pressed: begin, or stop what is going on.
     pub fn talk_toggle(&mut self) {
+        if self.call.is_some() {
+            return self.talk_end();
+        }
         match &self.st.talk {
             Some(t) if t.busy() && !matches!(t.phase, Phase::Asking(_)) => self.talk_end(),
             _ => self.dictate(),
@@ -38,6 +41,10 @@ impl App {
     }
     /// The microphone was pressed: begin, or be done.
     pub fn dictate(&mut self) {
+        // In a call it is listening already.
+        if self.call.is_some() {
+            return;
+        }
         match (self.st.dictate, &self.st.ears) {
             (Dictate::On, _) => {
                 if let Some(t) = &self.take {
@@ -54,6 +61,7 @@ impl App {
                 let names = self.st.tasks.iter().map(|t| self.st.app_name(&t.id)).collect();
                 self.take = Some(Take::new(&self.link, names));
                 self.st.dictate = Dictate::On;
+                self.listen_for_name();
             }
             _ => {
                 self.st.wants_ears = true;
@@ -75,6 +83,7 @@ impl App {
             return;
         }
         (self.take, self.st.dictate) = (None, Dictate::Off);
+        self.listen_for_name();
         let trouble = match text {
             Ok(Some(t)) => return self.talk_request(t),
             Ok(None) => tr("I did not hear anything. Try again.").to_string(),
@@ -93,6 +102,7 @@ impl App {
             self.say(tr("Dictate is ready"), tr("Press the microphone on the bar, or Win+J"));
         }
         self.st.ears = e;
+        self.listen_for_name();
         self.dirty |= topic::PILL;
     }
     /// Something was typed or dictated: a request, or the answer to a question.
@@ -106,14 +116,14 @@ impl App {
             self.brain = None;
         }
         drift_platform::pointer::color(self.st.pal.accent);
-        let user = Some(self.st.cfg.general.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| self.st.user.clone());
-        let link = &self.link;
-        self.brain.get_or_insert_with(|| Brain::new(link, user)).ask(&text, &self.st.cfg.setups);
-        self.st.talk.get_or_insert_with(Talk::default).request(text);
+        self.brain_for(&text);
         self.cancel(Tick::Brain);
         self.talk_changed();
     }
     pub fn talk_mute(&mut self) {
+        if self.call.is_some() {
+            return self.call_mute();
+        }
         if let Some(t) = &mut self.st.talk {
             t.muted ^= true;
             self.talk_changed();
@@ -128,11 +138,17 @@ impl App {
             b.answer(yes);
         }
         self.talk_changed();
+        // It may want a word as well.
+        if decided.is_none() {
+            self.call_task();
+        }
     }
     pub fn talk_end(&mut self) {
+        self.hang_up();
         self.brain = None;
         self.st.talk = None;
         (self.take, self.st.dictate) = (None, Dictate::Off);
+        self.listen_for_name();
         self.cancel(Tick::Talk);
         self.cancel(Tick::Brain);
         if self.panel() == Some(&What::Talk) {
@@ -188,7 +204,11 @@ impl App {
             }
             Event::Look(back) => {
                 let open = self.st.tasks.iter().filter(|t| !t.windows.is_empty()).map(|t| (t.id.clone(), self.st.app_name(&t.id), t.windows.clone())).collect();
-                let _ = back.send(crate::brain::Desk { open, setups: self.st.cfg.setups.clone() });
+                let windows: Vec<(isize, &str, &str)> = self.st.wins.iter().map(|w| (w.hwnd, w.aumid.as_str(), w.exe.as_str())).collect();
+                let known: Vec<(&str, &str)> = self.st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+                let wanted = self.st.cfg.setups.iter().flat_map(|s| &s.items).filter(|i| !i.site()).map(|i| i.open.as_str());
+                let running = wanted.filter(|id| self.st.owner.values().any(|o| o == id) || !drift_core::tasks::open_already(id, &windows, &known).is_empty()).map(String::from).collect();
+                let _ = back.send(crate::brain::Desk { open, running, setups: self.st.cfg.setups.clone(), apps: self.st.apps.iter().map(|a| (a.id.clone(), a.name.clone())).collect() });
                 return;
             }
             Event::SaveSetup(name, items) => {
@@ -219,6 +239,7 @@ impl App {
         };
         if self.st.talk.as_mut().is_some_and(|t| t.hear(news)) {
             self.talk_changed();
+            self.call_task();
             self.talk_asks();
         }
     }
@@ -235,7 +256,6 @@ impl App {
             Media::Play if playing => ok("It is playing already"),
             Media::Pause if !playing => ok("It is paused already"),
             Media::Toggle | Media::Play | Media::Pause => {
-                self.show_if_minimized();
                 self.player(Cmd::Toggle);
                 if let Some(t) = &mut self.st.track {
                     (t.position, t.at, t.playing) = (now, std::time::Instant::now(), !playing);
@@ -270,7 +290,10 @@ impl App {
             Some(Phase::Asking(_)) => self.after(Tick::Talk, PATIENCE),
             Some(Phase::Done(_)) => {
                 self.after(Tick::Talk, REST);
-                self.later(Tick::Brain, REMEMBERS);
+                // In a call it remembers all of it.
+                if self.call.is_none() {
+                    self.later(Tick::Brain, REMEMBERS);
+                }
             }
             _ => {}
         }
@@ -294,7 +317,9 @@ impl App {
     }
     /// The button has no room for a question or a whole answer, so the panel comes up. It leaves the keyboard where it is.
     fn talk_asks(&mut self) {
-        if !self.st.talk.as_ref().is_some_and(|t| matches!(t.phase, Phase::Asking(_) | Phase::Done(_))) || self.shown.panel.is_some() {
+        // In a call the answer is spoken.
+        let spoken = self.call.is_some();
+        if !self.st.talk.as_ref().is_some_and(|t| matches!(t.phase, Phase::Asking(_)) || !spoken && matches!(t.phase, Phase::Done(_))) || self.shown.panel.is_some() {
             return;
         }
         let monitor = self.here();
@@ -306,8 +331,66 @@ impl App {
 
 /// Which model answers, for the little sign on the bar.
 pub fn model(st: &State) -> String {
-    match &st.model {
-        Some(m) => format!("{} Claude {m}", tr("Talking to")),
-        None => format!("{} Claude", tr("Talking to")),
+    let ai = &st.cfg.ai;
+    let name = match (&st.model, ai.brain) {
+        (Some(m), Brains::Claude) => m.clone(),
+        (_, Brains::Ollama) if !ai.local_model.is_empty() => format!("{} (Ollama)", ai.local_model),
+        (_, b) => crate::brain::name(b).into(),
+    };
+    format!("{} {name}", tr("Talking to"))
+}
+
+/// Who does the work, and what each of them needs for it.
+impl App {
+    pub fn use_brain(&mut self, b: Brains) {
+        self.st.model = None;
+        self.set(|c| c.ai.brain = b);
+        if b == Brains::Ollama {
+            crate::brain::models(&self.link);
+        }
+        self.dirty |= topic::ALL;
+    }
+    pub fn look_codex(&mut self) {
+        self.st.codex = crate::brain::codex_state();
+        self.dirty |= topic::VIEW;
+    }
+    pub fn signed_in(&mut self, r: Result<(), String>) {
+        self.st.signing = false;
+        self.look_codex();
+        match r {
+            Ok(()) => self.say(tr("ChatGPT is signed in"), ""),
+            Err(e) => self.say(tr("Signing in did not work"), &e),
+        }
+    }
+    pub fn models(&mut self, m: crate::brain::Models) {
+        if let Some(v) = &m {
+            // The only one, or the first, saves a click. What was chosen and is still there stays.
+            if !v.contains(&self.st.cfg.ai.local_model) {
+                let first = v.first().cloned().unwrap_or_default();
+                self.set(|c| c.ai.local_model = first);
+            }
+        }
+        self.st.models = Some(m);
+        self.dirty |= topic::ALL;
+    }
+    pub fn keep_deepseek(&mut self) {
+        let k = self.st.draft(Field::DeepSeek).trim().to_string();
+        if k.is_empty() {
+            return;
+        }
+        if !k.starts_with("sk-") || !drift_core::live::is_key(&k) {
+            return self.say(tr("That does not look like a key"), tr("Copy it again from DeepSeek. It begins with sk-"));
+        }
+        self.st.drafts.remove(&Field::DeepSeek);
+        self.st.deepseek = drift_platform::secret::keep("deepseek", &k);
+        self.set_field(None);
+        self.brain = None;
+        self.dirty |= topic::ALL;
+        self.say(if self.st.deepseek { tr("The key is saved") } else { tr("The key could not be saved") }, "");
+    }
+    pub fn forget_deepseek(&mut self) {
+        drift_platform::secret::forget("deepseek");
+        (self.st.deepseek, self.brain) = (false, None);
+        self.dirty |= topic::ALL;
     }
 }

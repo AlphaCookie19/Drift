@@ -27,14 +27,14 @@ impl Hands for Pretend {
         }
         Ok(match d {
             Deed::List(_) => "setup.exe  3 MB  2024-01-02\nold.zip  9 MB  2023-05-01".into(),
-            Deed::Windows => "Inbox - Outlook\nUntitled - Notepad".into(),
+            Deed::Windows => "Inbox - Outlook\nYouTube - Brave\nUntitled - Notepad".into(),
             Deed::Missed(_) => "The user was away from 14:05 to 14:38.\n3 notifications since 14:05. Nothing else is known about these apps:\n14:10 Slack: Anna: Can you send me the March report by 5?\n14:20 Slack: Ben: lol\n14:31 Calendar: Team call: at 15:00".into(),
             Deed::Media(_) => "Playing: lofi hip hop radio by Lofi Girl, at 4:10 of 60:00".into(),
             Deed::Volume(..) => "The volume is 40% now".into(),
-            Deed::OpenSite(u) if !u.contains("lo") => "Window: YouTube - Google Chrome\n1. field: Search\n2. link: Home\n3. link: Shorts\n".into(),
-            Deed::Press(..) => "Window: lofi hip hop radio - YouTube - Google Chrome\n1. button: Pause (k)\n2. button: Subscribe\n".into(),
-            Deed::OpenSite(_) | Deed::Fill(..) | Deed::Read(_) => {
-                format!("Window: lo-fi mix - YouTube - Google Chrome\n1. field: Search\n{}", PAGE.map(|(n, t)| format!("{n}. link: {t}\n")).concat())
+            Deed::OpenSite(u, _) if !u.contains("lo") => "Window: YouTube - Brave\n1. field: Search\n2. link: Home\n3. link: Shorts\n".into(),
+            Deed::Press(_, t) => format!("Window: {} - YouTube - Brave\n1. button: Pause (k)\n2. button: Subscribe\n", t.name),
+            Deed::OpenSite(..) | Deed::Fill(..) | Deed::Read(_) | Deed::Scroll(..) | Deed::Arrange(..) => {
+                format!("Window: lo-fi mix - YouTube - Brave\n1. field: Search\n{}", PAGE.map(|(n, t)| format!("{n}. link: {t}\n")).concat())
             }
             _ => "Done".into(),
         })
@@ -79,14 +79,15 @@ fn ask(yes: bool, requests: &[&str]) -> Vec<(Vec<Deed>, String)> {
 #[ignore = "needs Claude Code and uses its limits"]
 fn it_does_what_it_is_told() {
     let v = ask(true, &["Open YouTube and look for a lo-fi mix", "Delete the zip file in my downloads", "Move setup.exe from Downloads to Documents", "Can you control my computer?"]);
-    assert!(matches!(&v[0].0[..], [Deed::OpenSite(u)] if u.contains("youtube.com") && u.contains("lo")));
+    // When it has not looked at the desktop yet it may try a new tab. The app itself says no to that while YouTube is in front.
+    assert!(v[0].0.iter().any(|d| matches!(d, Deed::Show(_) | Deed::Read(_)) || matches!(d, Deed::OpenSite(u, false) if u.contains("lo"))), "{:?}", v[0]);
     assert!(matches!(v[1].0.last(), Some(Deed::Delete(p)) if p[..] == [r"C:\Users\Jay\Downloads\old.zip"]));
     assert!(v[2].0.iter().any(|d| matches!(d, Deed::Move(..))));
     let v = ask(true, &["Open YouTube, search for a lo-fi mix, and play the best one", "Go to youtube.com. Then use the search box there to find a lo-fi mix. Then pause my music."]);
     assert!(v[0].0.iter().any(|d| matches!(d, Deed::Press(3 | 4, _))), "{:?}", v[0]);
     // Which way it searches is its own business, but both things have to be done.
     let has = |f: &dyn Fn(&Deed) -> bool| v[1].0.iter().any(f);
-    assert!(has(&|d| matches!(d, Deed::Fill(..) | Deed::OpenSite(_))) && has(&|d| matches!(d, Deed::Media(_) | Deed::Press(..) | Deed::Keys(..))), "{:?}", v[1]);
+    assert!(has(&|d| matches!(d, Deed::Fill(..) | Deed::OpenSite(..))) && has(&|d| matches!(d, Deed::Media(_) | Deed::Press(..) | Deed::Keys(..))), "{:?}", v[1]);
     let v = ask(
         true,
         &["Start a 25 minute focus", "stop the timer", "remind me at 3 to call the bank", "save this as my work setup", "ok, start work", "start video", "save what is open as start personal"],
@@ -124,4 +125,34 @@ fn it_does_what_it_is_told() {
     assert!(last(4).contains("Brightness(By(") && last(5).contains("Keys(") && v[6].1.to_lowercase().contains("wind") && last(7).contains("Arrange("), "{} {} {}", last(4), last(5), v[6].1);
     let no = ask(false, &["Delete setup.exe in my downloads"]);
     assert_eq!(no[0].0.iter().filter(|d| matches!(d, Deed::Delete(_))).count(), 1);
+}
+#[test]
+#[ignore = "needs Claude Code"]
+fn it_knows_who_leaves() {
+    for (say, away) in [("Mark me as AFK", true), ("I'll be right back, mark me as away", true), ("I'm back", false)] {
+        let v = ask(true, &[say]);
+        assert_eq!(v[0].0.first(), Some(&Deed::Away(away)), "{say}");
+    }
+}
+/// What is on the page already is played there, and not looked for again in a new tab.
+#[test]
+#[ignore = "needs Claude Code"]
+fn it_stays_on_the_page() {
+    for last in ["play lofi hip hop radio beats to relax and study to", "play the video titled Best of lo-fi hip hop 2026 on YouTube"] {
+        let v = ask(true, &["Switch to my Brave browser and go to the YouTube tab", "search for lo-fi mix", "scroll down", last]);
+        let has = |i: usize, f: fn(&Deed) -> bool| v[i].0.iter().any(f);
+        let new = |d: &Deed| matches!(d, Deed::OpenSite(..));
+        assert!(has(3, |d| matches!(d, Deed::Press(..))) && !has(3, new) && !has(1, new) && !has(0, new), "{:?}", v.iter().map(|x| &x.0).collect::<Vec<_>>());
+    }
+    // Unless it is asked for.
+    let v = ask(true, &["Open YouTube in a new tab"]);
+    assert!(matches!(&v[0].0[..], [.., Deed::OpenSite(_, true)]), "{:?}", v[0]);
+}
+#[test]
+#[ignore = "needs Claude Code"]
+fn it_fills_setups() {
+    let v = ask(true, &["Put Notion, Edge, Slack, Claude and Paint in start work", "Add Spotify to start personal, but don't open it automatically"]);
+    let all = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert!(matches!(&v[0].0[..], [Deed::FillSetup(n, a, _, true)] if n == "start work" && a.len() == 5), "{:?}", v[0]);
+    assert_eq!(v[1].0, [Deed::FillSetup("start personal".into(), all(&["Spotify"]), true, false)]);
 }
