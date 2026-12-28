@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates.
 What changed in Smooth before Drift began is in [docs/SMOOTH-CHANGELOG.md](docs/SMOOTH-CHANGELOG.md).
 
+## 0.10.1
+
+The first version that Drift can fetch by itself. It has everything of 0.10.0:
+
+- Choose who does the work: Claude, ChatGPT, Gemini, DeepSeek, or a model on your own computer.
+- “Hey Drift” begins a call, and “go mute” mutes it.
+- App icons count notifications that came since you last looked at the app.
+
 ## 0.10.0
 
 ### New

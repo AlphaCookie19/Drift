@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "drift-compose"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "drift-motion",
  "drift-shapes",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "drift-core"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "drift-shapes",
  "serde",
@@ -105,11 +105,11 @@ dependencies = [
 
 [[package]]
 name = "drift-motion"
-version = "0.10.0"
+version = "0.10.1"
 
 [[package]]
 name = "drift-platform"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "drift-core",
  "windows",
@@ -119,14 +119,14 @@ dependencies = [
 
 [[package]]
 name = "drift-shapes"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "drift-shell"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "drift-compose",
  "drift-core",
