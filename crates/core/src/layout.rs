@@ -63,6 +63,25 @@ pub fn fit_apps(count: usize, slot: f32, pad: f32, room: f32) -> usize {
     }
 }
 
+/// Something that stays where it was put, as shares of the room `lo..hi` its corner can move in, so that it
+/// comes back to the same side of a screen of any size.
+pub fn parked(share: f32, lo: f32, hi: f32) -> f32 {
+    (lo + (hi - lo).max(0.0) * share.clamp(0.0, 1.0)).round()
+}
+/// The share that belongs to a place, to be kept.
+pub fn share_of(at: f32, lo: f32, hi: f32) -> f32 {
+    if hi - lo < 1.0 {
+        return 1.0;
+    }
+    (((at - lo) / (hi - lo)).clamp(0.0, 1.0) * 1000.0).round() / 1000.0
+}
+
+/// How far into its neighbour something has to be dragged before the two change places. As little as possible, but never
+/// so little that they would change back at once because the neighbour is the wider one.
+pub fn far_enough(neighbour: f32, own: f32, gap: f32) -> f32 {
+    (neighbour / 2.0).min(36.0).max((neighbour - own - gap) / 2.0)
+}
+
 /// Where a dragged thing belongs, given the centres of all things in order (its own included).
 /// A neighbour gives way only once the pointer passes its centre.
 pub fn drop_index(centres: &[f32], from: usize, x: f32) -> usize {
@@ -116,6 +135,15 @@ pub fn input_bounds(boxes: &[(i32, i32, i32, i32, i32)], w: i32, h: i32) -> (i32
 mod tests {
     use super::*;
     #[test]
+    fn neighbours_do_not_change_back() {
+        for (n, own) in [(400.0, 60.0), (60.0, 400.0), (100.0, 100.0), (30.0, 30.0)] {
+            let t = far_enough(n, own, 8.0);
+            // The neighbour was on the right and now begins where the dragged one did.
+            let pointer = own + 8.0 + t;
+            assert!(pointer >= n - t - 0.01 && t <= n / 2.0, "{n} {own}");
+        }
+    }
+    #[test]
     fn a_dropped_window_stays_on_its_screen() {
         let work = rect(-1920.0, 360.0, 1920.0, 1040.0);
         assert_eq!(land((800.0, 600.0), (-960.0, 880.0), work), rect(-1360.0, 580.0, 800.0, 600.0));
@@ -161,6 +189,16 @@ mod tests {
         assert_eq!(fit_apps(5, 40.0, 10.0, 210.0), 5);
         assert_eq!(fit_apps(6, 40.0, 10.0, 210.0), 4);
         assert_eq!(fit_apps(3, 40.0, 10.0, 0.0), 0);
+    }
+    #[test]
+    fn what_was_put_somewhere_stays_on_every_screen() {
+        assert_eq!((parked(1.0, 8.0, 1136.0), parked(0.0, 8.0, 1136.0)), (1136.0, 8.0));
+        assert_eq!(parked(share_of(1520.0, 8.0, 1520.0), 8.0, 900.0), 900.0, "the right side stays the right side");
+        assert_eq!((share_of(-500.0, 8.0, 900.0), share_of(5000.0, 8.0, 900.0)), (0.0, 1.0));
+        for x in [8.0, 311.0, 700.0, 1136.0] {
+            assert!((parked(share_of(x, 8.0, 1136.0), 8.0, 1136.0) - x).abs() <= 1.0);
+        }
+        assert_eq!(parked(share_of(3.0, 8.0, -40.0), 8.0, -40.0), 8.0, "no room at all");
     }
     #[test]
     fn neighbours_wait_for_the_pointer() {

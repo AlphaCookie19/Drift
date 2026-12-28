@@ -6,15 +6,15 @@ use crate::surface::{px, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
-use smooth_compose::parts::{Frame, Lens};
-use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
-use smooth_core::config::{Edge, Island};
-use smooth_core::{rect, Rect};
-use smooth_motion::Motion;
-use smooth_platform::taskbar::Strip;
-use smooth_platform::util::Monitor;
-use smooth_platform::wins::Landing;
+use drift_compose::parts::{Frame, Lens};
+use drift_compose::play::{Away, Carrier, Held, Touch};
+use drift_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
+use drift_core::config::{Edge, Island};
+use drift_core::{rect, Rect};
+use drift_motion::Motion;
+use drift_platform::taskbar::Strip;
+use drift_platform::util::Monitor;
+use drift_platform::wins::Landing;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -125,6 +125,7 @@ pub enum Slot {
     Menu,
     Sheet,
     Pop,
+    /// The player that stays.
     Bar(Island),
 }
 
@@ -189,7 +190,7 @@ impl Overlay {
         let scale = m.scale * st.cfg.general.size.factor();
         let c = &gfx.compositor;
         // Not the topmost layer: live pictures of windows go above it.
-        let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
+        let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(drift_platform::util::hwnd(show), false)? };
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
@@ -298,7 +299,7 @@ impl Overlay {
         }
         let height = (layout::STRIP * self.scale).round() as i32;
         let top = st.cfg.bar.edge == Edge::Top;
-        if smooth_platform::taskbar::work_area(self.m.id).is_some_and(|w| smooth_platform::taskbar::strip_uncovered(w, &self.m, top, height)) {
+        if drift_platform::taskbar::work_area(self.m.id).is_some_and(|w| drift_platform::taskbar::strip_uncovered(w, &self.m, top, height)) {
             self.reserve(st, true);
         }
     }
@@ -597,6 +598,11 @@ impl Overlay {
             let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - strip } else { 0 };
             v.push((0, y, self.m.w, y + strip, 0));
         }
+        // The gaps belong to the bar, so that a right click finds its menu there.
+        if let Some(r) = self.row() {
+            let r = px(r, k);
+            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
+        }
         let resting: Vec<Rect> = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| self.to_the_edge(st, b.0, b.1.rect)).collect();
         for r in resting {
             let r = px(r, k);
@@ -607,7 +613,7 @@ impl Overlay {
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
         }
         if v != self.region {
-            let bounds = smooth_core::layout::input_bounds(&v, self.m.w, self.m.h);
+            let bounds = drift_core::layout::input_bounds(&v, self.m.w, self.m.h);
             if bounds != self.input_bounds {
                 win::place(self.input, self.m.x + bounds.0, self.m.y + bounds.1, bounds.2, bounds.3);
                 self.input_bounds = bounds;
@@ -615,6 +621,20 @@ impl Overlay {
             win::region(self.input, (bounds.0, bounds.1), &v);
             self.region = v;
         }
+    }
+
+    /// From the first island to the last, while the whole bar is there. A button in the corner stands apart.
+    fn row(&self) -> Option<Rect> {
+        let all = || self.bar.iter().filter(|b| b.0 != Island::ShowDesktop && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect);
+        if self.side != Side::Here {
+            return None;
+        }
+        let (first, last) = (all().map(|r| r.x).reduce(f32::min)?, all().map(|r| r.right()).reduce(f32::max)?);
+        let one = all().find(|r| r.h <= crate::views::bar::H)?;
+        Some(rect(first, one.y, last - first, one.h))
+    }
+    pub fn between(&self, x: f32, y: f32) -> bool {
+        self.row().is_some_and(|r| r.contains(x, y))
     }
 
     /// The part between the middle of an island and the edge of the screen. It belongs to the island
@@ -858,7 +878,7 @@ impl Overlay {
         let h = w * to.h / to.w;
         let on = |at: i32, size: f32, all: i32| (at as f32 - size / 2.0).clamp(12.0 * k, (all as f32 - size - 12.0 * k).max(12.0 * k));
         let from = rect(on(at.0 - self.m.x, w, self.m.w), on(at.1 - self.m.y, h, self.m.h), w, h);
-        let v = smooth_compose::play::fly(&self.gfx, b, k, from, to, views::bar::SHOT_ROUND * k, f.fresh, time).ok()?;
+        let v = drift_compose::play::fly(&self.gfx, b, k, from, to, views::bar::SHOT_ROUND * k, f.fresh, time).ok()?;
         self.panels.Children().and_then(|c| c.InsertAtTop(&v)).ok()?;
         self.shot_flight = Some(v);
         Some(time)
@@ -987,7 +1007,7 @@ mod tests {
     }
     #[test]
     fn floating_panels_leave_their_islands_in_place() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = drift_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;

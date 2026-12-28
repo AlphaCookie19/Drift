@@ -203,6 +203,17 @@ impl Palette {
             }
         }
     }
+    /// The same with glass in a colour of its own, instead of a hint of the accent.
+    pub fn with_glass(mut self, glass: Color) -> Self {
+        let (h, s, _) = glass.hsl();
+        let (top, bottom, solid) = match self.dark {
+            true => (Color::from_hsl(h, s, 0.10), Color::from_hsl(h, s, 0.065), Color::from_hsl(h, s * 0.8, 0.10)),
+            false => (Color::from_hsl(h, s, 0.95), Color::from_hsl(h, s, 0.91), Color::from_hsl(h, s * 0.8, 0.94)),
+        };
+        self.tint = (top.alpha(self.tint.0.a), bottom.alpha(self.tint.1.a));
+        self.solid = solid;
+        self
+    }
 }
 
 #[cfg(test)]

@@ -7,13 +7,14 @@ pub mod quick;
 pub mod settings;
 pub mod start;
 pub mod switcher;
+pub mod talk;
 pub mod update;
 pub mod welcome;
 pub mod widgets;
 
 use crate::state::*;
 use crate::ui::{Ctx, Ui};
-use smooth_compose::painter::Shared;
+use drift_compose::painter::Shared;
 
 /// Parts of the state. A view is painted again only when one of its parts changed.
 pub mod topic {
@@ -42,14 +43,16 @@ pub mod topic {
     pub const VIEW: u32 = 1 << 22;
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
+    pub const AWAY: u32 = 1 << 25;
     pub const ALL: u32 = u32::MAX;
 }
 
 /// What a surface is called, for those who cannot see it.
 pub fn title(st: &State, w: &What) -> String {
-    use smooth_core::i18n::tr;
+    use drift_core::i18n::tr;
     match w {
         What::Home => tr("Home").into(),
+        What::Talk => tr("Talk to Drift").into(),
         What::Start => tr("Start").into(),
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
@@ -60,8 +63,9 @@ pub fn title(st: &State, w: &What) -> String {
         What::Windows(id) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
-        What::Welcome(_) => smooth_core::APP.into(),
+        What::Welcome(_) => drift_core::APP.into(),
         What::Switcher => tr("Switch windows").into(),
+        What::Menu(Menu::Quit) => tr("Are you sure you want to quit Drift?").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
@@ -70,13 +74,15 @@ pub fn title(st: &State, w: &What) -> String {
 }
 
 pub fn topics(w: &What) -> u32 {
-    use smooth_core::config::Island as I;
+    use drift_core::config::Island as I;
     use topic::*;
     match w {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
+        What::Island(I::Talk) => PILL,
+        What::Island(I::Away) => AWAY | VIEW,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
@@ -88,6 +94,7 @@ pub fn topics(w: &What) -> u32 {
         What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
+        What::Talk => PILL | EDIT | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Update => UPDATE | VIEW,
@@ -96,6 +103,7 @@ pub fn topics(w: &What) -> u32 {
         What::Weather => WEATHER,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
+        What::Island(I::Player) => MEDIA | SOUND | ICONS | VIEW,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
@@ -131,7 +139,7 @@ pub fn change(old: &Key, new: &Key) -> Change {
 }
 
 pub fn key(st: &State, w: &What) -> Key {
-    use smooth_core::config::Island as I;
+    use drift_core::config::Island as I;
     let (shell, content) = match w {
         What::Island(I::Pill) => (
             match st.pill() {
@@ -142,6 +150,8 @@ pub fn key(st: &State, w: &What) -> Key {
             },
             String::new(),
         ),
+        What::Island(I::Talk) => (format!("talk{:?}", st.talk.as_ref().map(|t| std::mem::discriminant(&t.phase))), String::new()),
+        What::Island(I::Player) => (format!("p{}", st.track.as_ref().map_or("", |t| t.title.as_str())), String::new()),
         What::Island(i) => (format!("{i:?}"), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
@@ -159,6 +169,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
+        What::Talk => talk::size(st, sh, ctx),
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
@@ -180,8 +191,8 @@ pub fn flows(a: &What, b: &What) -> bool {
     matches!((a, b), (What::Tip(a), What::Tip(b)) if swatch(a).is_some() && swatch(b).is_some())
 }
 /// A tip that names a colour shows it too.
-fn swatch(t: &str) -> Option<smooth_core::color::Color> {
-    t.starts_with('#').then(|| smooth_core::color::Color::parse(t)).flatten()
+fn swatch(t: &str) -> Option<drift_core::color::Color> {
+    t.starts_with('#').then(|| drift_core::color::Color::parse(t)).flatten()
 }
 
 /// Corner radius of the glass.
@@ -200,6 +211,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         What::Island(i) => bar::draw(ui, *i),
         What::Home => home::draw(ui),
+        What::Talk => talk::draw(ui),
         What::Start => start::draw(ui),
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
@@ -241,7 +253,7 @@ mod tests {
     use super::*;
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = drift_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         let home = key(&st, &What::Home);
         st.tab = Tab::Todo;
@@ -251,7 +263,7 @@ mod tests {
         assert_eq!(change(&todo, &key(&st, &What::Home)), Change::InPlace);
         assert_eq!(change(&key(&st, &What::Settings(Page::General)), &key(&st, &What::Settings(Page::Look))), Change::Content);
         let clips = key(&st, &What::Clips);
-        st.sort = smooth_core::stash::Sort::Pictures;
+        st.sort = drift_core::stash::Sort::Pictures;
         assert_eq!(change(&clips, &key(&st, &What::Clips)), Change::Content);
         assert_eq!(change(&key(&st, &What::Quick(Quick::Main)), &key(&st, &What::Quick(Quick::Wifi))), Change::Page);
         assert_eq!(change(&key(&st, &What::Welcome(0)), &key(&st, &What::Welcome(1))), Change::Page);

@@ -22,6 +22,8 @@ pub enum Key {
     Search,
     /// Win+V: what was copied.
     Clips,
+    /// Win+J: talk to the assistant.
+    Talk,
     /// Ctrl+Win+V: the volume of each app, and where the sound goes.
     Sound,
     /// Alt+Tab pressed; true goes backwards.
@@ -44,6 +46,7 @@ pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
+pub static TALK: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -114,6 +117,7 @@ struct On {
     volume: bool,
     clips: bool,
     notes: bool,
+    talk: bool,
     switching: bool,
     /// Windows refuses the keys we would slip in. Some games see to that, even while they are minimised. Then the only
     /// way to keep its Start menu closed is not to tell it about Win at all.
@@ -273,6 +277,7 @@ impl Machine {
             if !self.alt && !ctrl {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
+                    0x4A if on.talk && !self.shift => Some(Key::Talk),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
@@ -327,6 +332,61 @@ fn mask_key() -> bool {
 fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } } }
 }
+/// Type one letter, whatever the keyboard layout.
+pub fn write(c: char) {
+    let mut units = [0u16; 2];
+    for &u in c.encode_utf16(&mut units).iter() {
+        let key = |up: bool| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: u, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } },
+        };
+        unsafe { SendInput(&[key(false), key(true)], size_of::<INPUT>() as i32) };
+    }
+}
+fn tap(keys: &[VIRTUAL_KEY]) {
+    let all: Vec<INPUT> = keys.iter().map(|k| press(*k, false)).chain(keys.iter().rev().map(|k| press(*k, true))).collect();
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
+}
+pub fn enter() {
+    tap(&[VK_RETURN]);
+}
+pub fn select_all() {
+    tap(&[VK_CONTROL, VK_A]);
+}
+pub fn page(down: bool) {
+    tap(&[if down { VK_NEXT } else { VK_PRIOR }]);
+}
+/// Press a shortcut. `false` for a key this keyboard does not have.
+pub fn chord(c: &drift_core::chord::Chord) -> bool {
+    let key = |k: &str| {
+        Some(match k {
+            "ctrl" => VK_CONTROL,
+            "shift" => VK_SHIFT,
+            "alt" => VK_MENU,
+            "up" => VK_UP,
+            "down" => VK_DOWN,
+            "left" => VK_LEFT,
+            "right" => VK_RIGHT,
+            "home" => VK_HOME,
+            "end" => VK_END,
+            "pageup" => VK_PRIOR,
+            "pagedown" => VK_NEXT,
+            "escape" => VK_ESCAPE,
+            "tab" => VK_TAB,
+            "space" => VK_SPACE,
+            "enter" => VK_RETURN,
+            "delete" => VK_DELETE,
+            "backspace" => VK_BACK,
+            "plus" => VK_OEM_PLUS,
+            "minus" => VK_OEM_MINUS,
+            k if k.len() > 1 => VIRTUAL_KEY(VK_F1.0 + k.strip_prefix('f')?.parse::<u16>().ok()? - 1),
+            k => VIRTUAL_KEY(k.bytes().next()?.to_ascii_uppercase() as u16),
+        })
+    };
+    let Some(all) = c.0.iter().map(|k| key(k)).collect::<Option<Vec<_>>>() else { return false };
+    tap(&all);
+    true
+}
 /// Press Ctrl+V for the user.
 pub fn paste() {
     unsafe {
@@ -352,6 +412,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
                     notes: NOTES.load(Relaxed),
+                    talk: TALK.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     // Tried out before it matters: once Windows has seen Win it is too late.
                     deaf: down && matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN) && !mask_key(),
@@ -436,7 +497,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false };
+    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, talk: true, switching: false, deaf: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
@@ -444,6 +505,19 @@ mod tests {
     const ALT: u16 = VK_LMENU.0;
     const TAB: u16 = VK_TAB.0;
 
+    #[test]
+    fn talking_works_without_the_other_keys() {
+        const J: u16 = 0x4A;
+        let keys = [(LWIN, true), (J, true), (J, false), (LWIN, false)];
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, notes: false, ..ALL };
+        for on in [ALL, off] {
+            let v = run(&mut Machine::default(), &on, &keys);
+            assert!(v[1].swallow && v[1].key == Some(Key::Talk) && v[2].swallow);
+            assert!(v[3].key.is_none(), "letting go of Win does not open Start");
+        }
+        let v = run(&mut Machine::default(), &On { talk: false, ..ALL }, &keys);
+        assert!(!v[1].swallow && v[1].key.is_none());
+    }
     #[test]
     fn win_alone_opens_start_and_hides_it_from_windows() {
         let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (LWIN, true), (LWIN, false)]);
@@ -459,7 +533,7 @@ mod tests {
     }
     #[test]
     fn game_mode_keeps_win_combinations_native() {
-        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, switching: false, deaf: false };
+        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, talk: false, switching: false, deaf: false };
         for win in [LWIN, VK_RWIN.0] {
             let press = [(win, true), (win, false)];
             assert_eq!(run(&mut Machine::default(), &on, &press)[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
@@ -508,7 +582,7 @@ mod tests {
     #[test]
     fn game_switcher_works_with_or_without_start() {
         for win_only in [false, true] {
-            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, switching: false, deaf: false };
+            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, talk: false, switching: false, deaf: false };
             let mut m = Machine::default();
             let start = run(&mut m, &on, &[(ALT, true), (TAB, true)]);
             assert_eq!(start[1], Verdict { swallow: true, mask: false, key: Some(Key::Switch(false)) });

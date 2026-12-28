@@ -71,6 +71,8 @@ pub enum Event {
         title: String,
         body: String,
     },
+    /// The small picture an app puts on its icon in the taskbar, such as the number of unread messages. For a window.
+    Badge(isize, Option<Pixels>),
 }
 
 /// One request to add, change or remove an icon, as it travels between processes.
@@ -386,15 +388,53 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
     LRESULT(out as isize)
 }
 
+/// Our own window for the list of tasks, and the one of Explorer.
+static BAND: AtomicIsize = AtomicIsize::new(0);
+static REAL: AtomicIsize = AtomicIsize::new(0);
+/// How many badges have come so far, for the report.
+pub static BADGES: AtomicIsize = AtomicIsize::new(0);
+/// What programs ask of the list of tasks (`ITaskbarList`), counted from `WM_USER`. Windows has never written these numbers
+/// down; other taskbars such as RetroBar use the same.
+const BADGE: u32 = WM_USER + 79;
+/// These bring memory that was made for our process only, so Explorer could do nothing with it: buttons under a preview,
+/// the part of a window to show there, and the words for a badge.
+const NOT_FOR_EXPLORER: [u32; 4] = [WM_USER + 76, WM_USER + 77, WM_USER + 81, WM_USER + 85];
+
+unsafe extern "system" fn band(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if m < WM_USER {
+            return DefWindowProcW(h, m, w, l);
+        }
+        if m == BADGE {
+            BADGES.fetch_add(1, Relaxed);
+            let picture = (l.0 != 0).then(|| image::from_hicon(HICON(l.0 as _))).flatten();
+            if let Some(post) = HOST.with(|host| host.try_borrow().ok()?.as_ref().map(|h| h.post.clone())) {
+                post(Event::Badge(w.0 as isize, picture));
+            }
+        }
+        let real = REAL.load(Relaxed);
+        if real == 0 || NOT_FOR_EXPLORER.contains(&m) {
+            return LRESULT(0);
+        }
+        let mut out = 0;
+        SendMessageTimeoutW(hwnd(real), m, w, l, SMTO_ABORTIFHUNG, 500, Some(&mut out));
+        LRESULT(out as isize)
+    }
+}
+
 /// Programs look on the first taskbar for the window that keeps the list of tasks. Without it `ITaskbarList` refuses to
-/// work at all, which some programs do not survive. Explorer still has one, and a new one whenever it starts again.
+/// work at all, which some programs do not survive. They get ours, which passes on to Explorer what it is told.
+/// Explorer has a new one whenever it starts again.
 unsafe fn lend_tasks(h: HWND) -> isize {
     const NAME: PCWSTR = w!("TaskbandHWND");
     unsafe {
         let bar = explorer();
         let real = bar.map(|e| GetPropW(e, NAME)).unwrap_or_default();
-        if real != GetPropW(h, NAME) {
-            let _ = if real.is_invalid() { RemovePropW(h, NAME).map(|_| ()) } else { SetPropW(h, NAME, Some(real)) };
+        REAL.store(real.0 as isize, Relaxed);
+        let own = BAND.load(Relaxed);
+        let lent = if own != 0 { HANDLE(own as _) } else { real };
+        if lent != GetPropW(h, NAME) {
+            let _ = if lent.is_invalid() { RemovePropW(h, NAME).map(|_| ()) } else { SetPropW(h, NAME, Some(lent)) };
         }
         bar.map_or(0, id)
     }
@@ -470,6 +510,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 LRESULT(0)
             }
             WM_DESTROY => {
+                BAND.store(0, Relaxed);
                 let _ = RemovePropW(h, w!("TaskbandHWND"));
                 PostQuitMessage(0);
                 LRESULT(0)
@@ -496,6 +537,14 @@ pub fn start(post: Post<Event>) {
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
         // Programs running as administrator are allowed to talk to us, and so are the ones below.
         let _ = ChangeWindowMessageFilterEx(h, WM_COPYDATA, MSGFLT_ALLOW, None);
+        let wc = WNDCLASSW { lpfnWndProc: Some(band), hInstance: hi.into(), lpszClassName: w!("DriftTasks"), ..Default::default() };
+        RegisterClassW(&wc);
+        if let Ok(b) = CreateWindowExW(Default::default(), w!("DriftTasks"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None) {
+            for m in 50..=90 {
+                let _ = ChangeWindowMessageFilterEx(b, WM_USER + m, MSGFLT_ALLOW, None);
+            }
+            BAND.store(id(b), Relaxed);
+        }
         let bar = lend_tasks(h);
         HOST.with_borrow_mut(|host| {
             if let Some(host) = host {
@@ -511,6 +560,7 @@ pub fn start(post: Post<Event>) {
             DispatchMessageW(&m);
         }
         WINDOW.store(0, Relaxed);
+        let _ = UnregisterClassW(w!("DriftTasks"), Some(hi.into()));
         let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(hi.into()));
     });
 }

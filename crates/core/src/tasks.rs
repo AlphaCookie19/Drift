@@ -32,6 +32,17 @@ pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, Stri
     order.iter().filter(|id| !hidden.contains(id)).map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) }).collect()
 }
 
+/// What is open first, each part in the order it had.
+pub fn open_first(mut tasks: Vec<Task>) -> Vec<Task> {
+    tasks.sort_by_key(|t| t.windows.is_empty());
+    tasks
+}
+/// Where a line belongs between what is open and what is not, among the first `n`.
+pub fn border(tasks: &[Task], n: usize) -> Option<usize> {
+    let shown = &tasks[..n.min(tasks.len())];
+    shown.iter().position(|t| t.windows.is_empty()).filter(|i| *i > 0 && shown[*i..].iter().all(|t| t.windows.is_empty()))
+}
+
 /// Apps that had no window and have one now.
 pub fn opened<'a>(before: &'a [Task], now: &'a [Task]) -> impl Iterator<Item = &'a Task> {
     now.iter().filter(|t| !t.windows.is_empty() && !before.iter().any(|b| b.id == t.id && !b.windows.is_empty()))
@@ -119,6 +130,24 @@ pub fn media_owner<'a>(source: &str, windows: impl Iterator<Item = (&'a str, &'a
     by_exe.all(|id| id == first).then_some(first)
 }
 
+/// The number on a button of the Windows taskbar, from what it says about itself to a screen reader. How many windows an app
+/// has is not that number, so what is counted has to follow.
+pub fn unread(texts: &[&str]) -> Option<u32> {
+    const WHAT: [&str; 6] = ["unread", "new", "notification", "message", "item", "badge"];
+    texts
+        .iter()
+        .find_map(|t| {
+            let t = t.to_lowercase();
+            if let Ok(n) = t.trim().trim_end_matches('+').parse() {
+                return Some(n);
+            }
+            let words: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+            let n = words.windows(2).find_map(|w| w[0].parse().ok().filter(|_| WHAT.iter().any(|x| w[1].starts_with(x))));
+            n
+        })
+        .filter(|n| *n > 0)
+}
+
 /// Something pinned to the Windows taskbar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shortcut {
@@ -170,6 +199,21 @@ mod tests {
     }
     fn ids(t: &[Task]) -> String {
         t.iter().map(|t| t.id.as_str()).collect()
+    }
+    #[test]
+    fn a_taskbar_button_says_how_much_is_unread() {
+        assert_eq!(unread(&["Notes - 1 running window", "", "7"]), Some(7));
+        assert_eq!(unread(&["Chat - 2 running windows, 12 unread messages"]), Some(12));
+        assert_eq!(unread(&["Chat - 1 running window", "3 new notifications"]), Some(3));
+        assert_eq!(unread(&["Editor 2024 - 3 running windows", "", ""]), None);
+        assert_eq!((unread(&["0"]), unread(&["99+"]), unread(&[])), (None, Some(99), None));
+    }
+    #[test]
+    fn open_ones_come_first() {
+        let t = |id: &str, w: &[isize]| Task { id: id.into(), windows: w.to_vec(), pinned: true };
+        let v = open_first(vec![t("a", &[]), t("b", &[1]), t("c", &[]), t("d", &[2])]);
+        assert_eq!(v.iter().map(|t| t.id.as_str()).collect::<String>(), "bdac");
+        assert_eq!((border(&v, 4), border(&v, 2), border(&v[..2], 9), border(&v[2..], 9)), (Some(2), None, None, None));
     }
     #[test]
     fn steam_shortcuts_can_have_different_titles() {

@@ -2,11 +2,11 @@
 use super::bar::{greeting, music_color};
 use crate::state::*;
 use crate::ui::*;
-use smooth_compose::Align;
-use smooth_core::date::{clock, countdown, minutes};
-use smooth_core::i18n::{capital, long_date, tr, weekday_short};
-use smooth_core::stash::StashKind;
-use smooth_core::{rect, Rect};
+use drift_compose::Align;
+use drift_core::date::{clock, countdown, minutes};
+use drift_core::i18n::{capital, long_date, tr, weekday_short};
+use drift_core::stash::StashKind;
+use drift_core::{rect, Rect};
 
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
@@ -25,7 +25,7 @@ fn weeks(st: &State) -> usize {
     if !st.month {
         return 1;
     }
-    let first = smooth_core::date::Date::new(st.day.y, st.day.m, 1);
+    let first = drift_core::date::Date::new(st.day.y, st.day.m, 1);
     let start = first.week_start(st.cfg.general.week_starts_monday);
     ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
 }
@@ -64,6 +64,7 @@ pub fn draw(ui: &mut Ui) {
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+    ui.icon_button(head.cut_right(36.0).center(34.0, 34.0), g::SIGN_OUT, tr("Quit Drift"), Act::Open(What::Menu(Menu::Quit))).tip = Some(tr("Quit Drift").into());
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);
         ui.p.fill(b, 15.0, c.accent.alpha(0.18));
@@ -128,17 +129,34 @@ pub fn draw(ui: &mut Ui) {
     }
 }
 
-fn player_target(st: &State, source: &str) -> Option<Act> {
+pub fn player_target(st: &State, source: &str) -> Option<Act> {
     if source.is_empty() {
         return None;
     }
     let windows = st.wins.iter().filter_map(|w| Some((st.owner.get(&w.hwnd)?.as_str(), w.aumid.as_str(), w.exe.as_str())));
-    if let Some(id) = smooth_core::tasks::media_owner(source, windows) {
+    if let Some(id) = drift_core::tasks::media_owner(source, windows) {
         return Some(Act::App(id.to_owned()));
     }
     let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
-    let idx = smooth_core::tasks::match_app(source, source, &apps)?;
+    let idx = drift_core::tasks::match_app(source, source, &apps)?;
     Some(Act::Launch(st.apps[idx].id.clone()))
+}
+
+/// How far it is, to be moved.
+fn seek_line(ui: &mut Ui, t: &drift_platform::media::Track, line: Rect) {
+    if t.duration <= 0.0 {
+        return;
+    }
+    let tint = music_color(ui.st);
+    let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
+    let v = (t.now() / t.duration) as f32;
+    ui.p.fill(bar, 2.0, ui.c.track);
+    ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, tint);
+    if t.can_seek {
+        ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, tint.mix(ui.c.text, 0.3));
+        let s = ui.spot(line, tr("Position"), 0.0, Act::Slide(Slide::Seek));
+        (s.role, s.glow, s.value) = (Role::Slider, None, v);
+    }
 }
 
 fn media(ui: &mut Ui, r: Rect) {
@@ -164,7 +182,7 @@ fn media(ui: &mut Ui, r: Rect) {
     let mut top = a.cut_top(40.0);
     if t.sources > 1 {
         let b = top.cut_right(30.0);
-        ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(smooth_platform::media::Cmd::Other));
+        ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(drift_platform::media::Cmd::Other));
     }
     let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
     ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
@@ -179,33 +197,56 @@ fn media(ui: &mut Ui, r: Rect) {
     let now = t.now();
     if t.duration > 0.0 {
         let line = rect(a.x, a.y + 3.0, a.w, 14.0);
-        let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
-        let v = (now / t.duration) as f32;
-        ui.p.fill(bar, 2.0, c.track);
-        ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, tint);
-        if t.can_seek {
-            ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, tint.mix(c.text, 0.3));
-            let s = ui.spot(line, tr("Position"), 0.0, Act::Slide(Slide::Seek));
-            s.role = Role::Slider;
-            s.glow = None;
-            s.value = v;
-        }
+        seek_line(ui, t, line);
         let w = 56.0;
         ui.text(&countdown(now as i64), keys.cut_left(w), 11.5, 400, c.dim);
         ui.right(&countdown(t.duration as i64), keys.cut_right(w), 11.5, 400, c.dim);
     }
-    use smooth_platform::media::Cmd;
-    transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+    use drift_platform::media::Cmd;
+    let m = keys.center(128.0, 32.0);
+    let [before, after] = around_play(t);
+    before.draw(ui, rect(m.x, m.y, 32.0, 32.0));
+    after.draw(ui, rect(m.x + 96.0, m.y, 32.0, 32.0));
+    transport_keys(ui, keys, t.playing, None, Some(Cmd::Toggle), None);
 }
 
-pub(super) fn transport_keys(
-    ui: &mut Ui,
-    keys: Rect,
-    playing: bool,
-    prev: Option<smooth_platform::media::Cmd>,
-    toggle: Option<smooth_platform::media::Cmd>,
-    next: Option<smooth_platform::media::Cmd>,
-) {
+/// A button of the player. Without an act it is there, but faint.
+pub(super) struct PlayerKey(char, &'static str, Option<Act>);
+impl PlayerKey {
+    pub fn draw(self, ui: &mut Ui, r: Rect) {
+        let ten = [g::BACK_A_BIT, g::AHEAD_A_BIT].contains(&self.0);
+        let col = if self.2.is_some() { ui.c.dim } else { ui.c.dim.alpha(0.3) };
+        if ten {
+            ten_seconds(ui.p, r, self.0 == g::AHEAD_A_BIT, col);
+        } else {
+            ui.p.icon(self.0, r, 15.0, col);
+        }
+        if let Some(act) = self.2 {
+            ui.spot(r, self.1, r.h / 2.0, act).tip = Some(self.1.into());
+        }
+    }
+}
+/// An arrow that goes round, with a 10 in it.
+fn ten_seconds(p: &drift_compose::painter::Painter, r: Rect, ahead: bool, col: drift_core::color::Color) {
+    let (x, y, q) = (r.cx(), r.cy() + 1.0, 8.6);
+    let (from, to, way) = if ahead { (0.13, 1.0, 1.0) } else { (0.0, 0.87, -1.0) };
+    p.arc(x, y, q, 1.6, from, to, col);
+    p.triangle([(x - way * 0.6, y - q - 3.6), (x - way * 0.6, y - q + 3.6), (x + way * 4.4, y - q)], col);
+    p.text("10", rect(x - 9.0, y - 7.0, 18.0, 14.0), Ui::style(8.5, 700, col, drift_compose::painter::Align::Center));
+}
+/// What is left and right of play and pause: ten seconds back and ahead for a video in the browser, or where there is
+/// nothing else, and otherwise the song before and after.
+pub(super) fn around_play(t: &drift_platform::media::Track) -> [PlayerKey; 2] {
+    use drift_platform::media::Cmd;
+    if t.in_browser() || !(t.can_prev || t.can_next) {
+        // Some players say they cannot be moved, and can. Without a length there is nothing to move in, live for example.
+        let skip = |s: f64| (t.duration > 0.0).then_some(Act::Skip(s));
+        return [PlayerKey(g::BACK_A_BIT, tr("10 seconds back"), skip(-10.0)), PlayerKey(g::AHEAD_A_BIT, tr("10 seconds ahead"), skip(10.0))];
+    }
+    [PlayerKey(g::PREV, tr("Previous"), t.can_prev.then_some(Act::Media(Cmd::Prev))), PlayerKey(g::NEXT, tr("Next"), t.can_next.then_some(Act::Media(Cmd::Next)))]
+}
+
+pub(super) fn transport_keys(ui: &mut Ui, keys: Rect, playing: bool, prev: Option<drift_platform::media::Cmd>, toggle: Option<drift_platform::media::Cmd>, next: Option<drift_platform::media::Cmd>) {
     let c = ui.c;
     let m = keys.center(128.0, 32.0);
     let [p, k, n] = [0.0, 48.0, 96.0].map(|x| rect(m.x + x, m.y, 32.0, 32.0));
@@ -214,7 +255,7 @@ pub(super) fn transport_keys(
     }
     if let Some(cmd) = toggle {
         ui.p.circle(k.cx(), k.cy(), 16.0, c.text);
-        let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
+        let ink = if c.dark { drift_core::color::rgb(0x111114) } else { drift_core::color::Color::WHITE };
         ui.p.icon(if playing { g::PAUSE } else { g::PLAY }, k, 14.0, ink);
         ui.spot(k, if playing { tr("Pause") } else { tr("Play") }, 16.0, Act::Media(cmd));
     }
@@ -229,10 +270,12 @@ fn timer(ui: &mut Ui, r: Rect) {
     let mut a = r.inset(10.0, 9.0);
     if let Some(t) = &st.timer {
         let left = t.left().as_secs_f32();
+        let ends = drift_core::date::nearly_over(left, t.total);
+        let (col, text) = if ends { (c.bad, c.bad) } else { (c.accent, c.text) };
         let ring = a.cut_left(34.0);
-        ui.p.ring(ring.cx(), ring.cy(), 13.0, 3.2, left / t.total.max(1) as f32, c.accent, c.track);
+        ui.p.ring(ring.cx(), ring.cy(), 13.0, 3.2, left / t.total.max(1) as f32, col, c.track);
         a.cut_left(10.0);
-        ui.text(&countdown(left.ceil() as i64), a.cut_left(86.0), 20.0, 600, c.text);
+        ui.text(&countdown(left.ceil() as i64), a.cut_left(86.0), 20.0, 600, text);
         ui.icon_button(a.cut_right(34.0), g::CLOSE, tr("End"), Act::TimerStop);
         a.cut_right(4.0);
         let (gl, l) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
@@ -274,7 +317,7 @@ pub fn ago(st: &State, utc: i64) -> String {
         0..=59 => tr("now").into(),
         60..=3599 => format!("{} {}", s / 60, tr("min")),
         3600..=86399 => format!("{} {}", s / 3600, tr("h")),
-        _ => smooth_core::i18n::plural((s / 86400) as u64, "day", "days"),
+        _ => drift_core::i18n::plural((s / 86400) as u64, "day", "days"),
     }
 }
 
@@ -344,7 +387,7 @@ pub fn body(ui: &mut Ui) {
                 ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
                 ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
                 let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
-                ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+                ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), drift_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
             }
             ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
         }
@@ -362,14 +405,14 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     if st.day != today {
         ui.button(head.cut_right(68.0).inset(2.0, 3.0), None, tr("Today"), Kind::Normal, Act::Day(today));
     }
-    let title = smooth_core::i18n::month_year(st.day);
+    let title = drift_core::i18n::month_year(st.day);
     let w = ui.p.measure(&title, 14.0, 600) + 34.0;
     let mut t = head.cut_left(w);
     ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
     ui.p.icon(g::DOWN, t.cut_right(20.0), 10.0, c.dim);
     ui.text(&title, t, 14.0, 600, c.text);
 
-    let first = if st.month { smooth_core::date::Date::new(st.day.y, st.day.m, 1) } else { st.day }.week_start(monday);
+    let first = if st.month { drift_core::date::Date::new(st.day.y, st.day.m, 1) } else { st.day }.week_start(monday);
     let names = a.cut_top(22.0).columns(7, 4.0);
     for (i, r) in names.into_iter().enumerate() {
         ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 11.5, 400, c.faint);

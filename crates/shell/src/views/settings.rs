@@ -3,12 +3,12 @@ use super::bar::{limit, utc};
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::config::*;
-use smooth_core::date::minutes;
-use smooth_core::i18n::{plural, tr};
-use smooth_core::release::Version;
-use smooth_core::usage::seats;
-use smooth_core::{rect, Rect};
+use drift_core::config::*;
+use drift_core::date::minutes;
+use drift_core::i18n::{plural, tr};
+use drift_core::release::Version;
+use drift_core::usage::seats;
+use drift_core::{rect, Rect};
 use std::rc::Rc;
 
 pub const W: f32 = 880.0;
@@ -26,6 +26,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
+        Page::Setups => (g::WINDOW, tr("Setups")),
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
@@ -41,7 +42,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     top.cut_left(8.0);
     mark(ui, top.cut_left(22.0).center(20.0, 20.0));
     top.cut_left(10.0);
-    ui.text(smooth_core::APP, top, 15.0, 600, c.text);
+    ui.text(drift_core::APP, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
     for x in Page::ALL {
         let r = nav.cut_top(40.0).inset(0.0, 1.5);
@@ -161,6 +162,18 @@ impl List<'_, '_, '_> {
             }
         }
     }
+    /// A field with a button behind it.
+    fn field_and(&mut self, title: &str, sub: &str, f: Field, hint: &str, label: &str, act: Act) {
+        let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
+        let b = self.ui.p.measure(label, 13.0, 600) + 32.0;
+        if let Some(q) = self.row(title, sub, w + 8.0 + b) {
+            self.ui.field(rect(q.right() - b - 8.0 - w, q.cy() - 17.0, w, 34.0), f, hint, None, 13.0);
+            if let Some(s) = self.ui.out.spots.last_mut() {
+                s.detail = title.into();
+            }
+            self.ui.button(rect(q.right() - b, q.cy() - 16.0, b, 32.0), None, label, Kind::Normal, act).detail = title.into();
+        }
+    }
     fn note(&mut self, s: &str) {
         let w = self.a.w - 8.0;
         let h = self.ui.p.shared().measure(s, 12.5, 400, Some(w)).1;
@@ -180,6 +193,8 @@ macro_rules! picks {
 pub fn island_name(i: Island) -> &'static str {
     match i {
         Island::Status => tr("Clock and status"),
+        Island::Talk => tr("Talk to Drift"),
+        Island::Away => tr("Away"),
         Island::Tray => tr("Tray icons"),
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
@@ -190,6 +205,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
+        Island::Player => tr("Player"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
     }
@@ -201,13 +217,24 @@ fn rows(l: &mut List, p: Page) {
     match p {
         Page::General => {
             l.section(tr("Basics"));
-            let all = smooth_core::i18n::locales();
-            let label = smooth_core::i18n::find(&cfg.general.language).map_or(tr("Auto"), |l| l.name());
+            let all = drift_core::i18n::locales();
+            let label = drift_core::i18n::find(&cfg.general.language).map_or(tr("Auto"), |l| l.name());
             let widest = all.iter().map(|l| l.name()).chain([tr("Auto")]).map(|n| l.ui.p.measure(n, 13.0, 600)).fold(0.0, f32::max);
             l.select(tr("Language"), "", label, widest, Menu::Language);
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
+            let zones = &drift_core::zones::ALL;
+            let label = drift_core::zones::find(&cfg.general.second_clock).map_or(tr("Off"), |z| z.name);
+            let widest = zones.iter().map(|z| z.name).chain([tr("Off")]).map(|n| l.ui.p.measure(n, 13.0, 600)).fold(0.0, f32::max);
+            l.select(tr("Second clock"), tr("Another time zone, next to the clock on the bar"), label, widest, Menu::Zone);
+            if !cfg.general.second_clock.is_empty() {
+                l.toggle(tr("Office light"), tr("Green in work hours there, red when you work before or after them, grey at the weekend"), cfg.general.office, |c| c.general.office ^= true);
+                if cfg.general.office {
+                    l.pick(tr("Work starts there"), "", picks!(cfg.general.office_start, general.office_start; "7:00" => 7, "8:00" => 8, "9:00" => 9, "10:00" => 10));
+                    l.pick(tr("Work ends there"), "", picks!(cfg.general.office_end, general.office_end; "16:00" => 16, "17:00" => 17, "18:00" => 18, "19:00" => 19));
+                }
+            }
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
             l.section("Windows");
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
@@ -226,7 +253,9 @@ fn rows(l: &mut List, p: Page) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
+            schemes(l);
             accent(l);
+            away(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
@@ -240,6 +269,7 @@ fn rows(l: &mut List, p: Page) {
         Page::Bar => {
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+            l.pick(tr("Alignment"), tr("Where the pills stand on the bar"), picks!(cfg.bar.align, bar.align; tr("Left") => Align::Left, tr("Center") => Align::Center, tr("Right") => Align::Right));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             if cfg.bar.all_screens {
                 l.pick(
@@ -264,12 +294,13 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.add(i) })));
             }
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
             l.section(tr("Apps"));
+            l.toggle(tr("Open apps together"), tr("What is open stands first, with a line before the rest"), cfg.bar.open_first, |c| c.bar.open_first ^= true);
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
             if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
                 let size = cfg.bar.icon_size;
@@ -289,6 +320,7 @@ fn rows(l: &mut List, p: Page) {
         Page::Home => {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
+            l.toggle(tr("Small video"), tr("When you minimize a browser that plays, the video goes on in the small window of the browser"), cfg.home.pop_out, |c| c.home.pop_out ^= true);
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
@@ -296,6 +328,23 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
+            l.section(tr("Players"));
+            l.note(tr("Everything that tells Windows it plays something. Ignore what is not music or a video, such as an app that talks."));
+            let not = &cfg.home.not_players;
+            match drift_platform::media::known() {
+                None => l.note(tr("Windows does not answer.")),
+                Some(v) => {
+                    for (app, on) in v.into_iter().filter(|(app, _)| Home::plays(not, app)) {
+                        let name = app.rsplit(['\\', '!']).next().unwrap_or(&app).to_string();
+                        l.button(&name, if on { tr("Playing") } else { tr("Paused") }, tr("Ignore"), Act::Set(Rc::new(move |c| c.home.not_players.push(app.clone()))));
+                    }
+                }
+            }
+            for n in not {
+                let gone = n.clone();
+                l.button(&format!("“{n}”"), tr("Apps with this in their name are ignored"), tr("Allow"), Act::Set(Rc::new(move |c| c.home.not_players.retain(|x| *x != gone))));
+            }
+            l.note(&format!("{} {}", drift_core::APP, env!("CARGO_PKG_VERSION")));
         }
         Page::Search => {
             l.section(tr("Search"));
@@ -345,6 +394,10 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            l.toggle("Win+J", tr("Dictate to Drift, and be done with it"), cfg.general.talk_key, |c| c.general.talk_key ^= true);
+            if cfg.general.talk_key {
+                l.toggle(tr("Hint on the bar"), tr("Says how to talk to Drift while it is idle"), cfg.general.talk_hint, |c| c.general.talk_hint ^= true);
+            }
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
@@ -353,6 +406,7 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + A", tr("Quick settings")),
                 ("Win + N", tr("Notifications")),
                 ("Win + B", tr("Apps in the background")),
+                ("Win + J", tr("Dictate")),
                 ("Win + V", tr("What you copied")),
                 ("Win + Ctrl + V", tr("Sound")),
                 ("Alt + Tab", tr("Switch windows")),
@@ -367,6 +421,21 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
+        }
+        Page::Setups => {
+            l.note(tr("A setup opens apps and websites together. Say its words to Drift, and all of it opens. To fill one quickly, open what you need and say “save this as my work setup”."));
+            for (n, s) in cfg.setups.iter().enumerate() {
+                l.section(&format!("“{}”", s.say));
+                l.field_and(tr("What you say"), "", Field::Say(n), "start work", tr("Delete"), Act::DropSetup(n));
+                for w in &s.items {
+                    let gone = w.open.clone();
+                    let drop: Change = Rc::new(move |c| c.setups.iter_mut().skip(n).take(1).for_each(|s| s.items.retain(|x| x.open != gone)));
+                    l.button(&w.name, if w.site() { tr("Website") } else { tr("App") }, tr("Remove"), Act::Set(drop));
+                }
+                l.field_and(tr("Add to it"), tr("The name of an app, or an address"), Field::Work(n), "Slack", tr("Add"), Act::Submit(Field::Work(n)));
+            }
+            l.section(tr("New setup"));
+            l.field_and(tr("What you want to say"), tr("Such as “start personal” or “start video”"), Field::NewSetup, "start personal", tr("Add"), Act::Submit(Field::NewSetup));
         }
         Page::Ai => {
             l.section(tr("Where the numbers come from"));
@@ -390,7 +459,7 @@ fn rows(l: &mut List, p: Page) {
             l.choose("Claude", sub, &ways.into_iter().map(|(n, c)| (n.to_string(), now == c, Act::Claude(c))).collect::<Vec<_>>());
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
             for (i, s) in cfg.ai.sources.iter().enumerate() {
-                let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
+                let name = if s.starts_with("https://") { short_url(s) } else { drift_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {
                     Some(0) => tr("No limits in there").to_string(),
                     Some(n) => plural(*n as u64, "account with limits", "accounts with limits"),
@@ -419,7 +488,7 @@ fn rows(l: &mut List, p: Page) {
             l.pick(
                 tr("How much to show"),
                 tr("A click always shows everything"),
-                picks!(cfg.ai.detail, ai.detail; tr("Only rings") => Detail::Rings, tr("Numbers") => Detail::Numbers, tr("Names too") => Detail::Names),
+                picks!(cfg.ai.detail, ai.detail; tr("Bars") => Detail::Bars, tr("Only rings") => Detail::Rings, tr("Numbers") => Detail::Numbers, tr("Names too") => Detail::Names),
             );
             l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
             l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
@@ -460,20 +529,20 @@ fn rows(l: &mut List, p: Page) {
         Page::Privacy => {
             l.section(tr("What stays here"));
             l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
-            l.note(tr("Login codes are forgotten when Smooth closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
+            l.note(tr("Login codes are forgotten when Drift closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
             l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
-            l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
+            l.button(tr("Your data"), "", tr("Open folder"), Act::Url(drift_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
-            l.section(smooth_core::APP);
+            l.section(drift_core::APP);
             let u = &st.update;
             let title = format!("{} {}", tr("Version"), Version::own());
             let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
             match (&u.stage, u.newer()) {
                 (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-                (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
+                (_, Some(r)) => l.button(&title, &tr("Drift {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
                 (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
                 (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
@@ -481,7 +550,8 @@ fn rows(l: &mut List, p: Page) {
             }
             l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
-            l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
+            l.button(tr("Something does not work?"), tr("Copies names of apps and how things went, but nothing you wrote"), tr("Copy a report"), Act::Report);
+            l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Open(What::Menu(Menu::Quit)));
         }
     }
 }
@@ -489,6 +559,55 @@ fn rows(l: &mut List, p: Page) {
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
+/// Groups of colours. Choosing one also lets go of an accent chosen before.
+fn schemes(l: &mut List) {
+    let cur = l.ui.st.cfg.look.scheme;
+    let Some(q) = l.row(tr("Colours"), cur.name(), 321.0) else { return };
+    let c = l.ui.c;
+    let mut x = q.right();
+    for s in Scheme::ALL.iter().rev().copied() {
+        let r = rect(x - 36.0, q.cy() - 17.0, 34.0, 34.0);
+        x -= 39.0;
+        match s.colours() {
+            Some((accent, glass)) => {
+                l.ui.p.circle(r.cx(), r.cy(), 13.0, glass);
+                l.ui.p.circle(r.cx(), r.cy(), 6.0, accent);
+            }
+            None => {
+                l.ui.p.circle(r.cx(), r.cy(), 13.0, l.ui.st.accent);
+                l.ui.center("A", r, 12.0, 600, drift_core::color::rgb(0x101014));
+            }
+        }
+        if s == cur {
+            l.ui.p.ring(r.cx(), r.cy(), 15.8, 1.8, 1.0, c.text, c.text);
+        }
+        let act = Act::Set(Rc::new(move |c| {
+            c.look.scheme = s;
+            c.look.accent.clear();
+        }));
+        l.ui.spot(r, s.name(), 17.0, act).role = Role::Radio(s == cur);
+    }
+}
+
+/// The colour of the pill for being away.
+fn away(l: &mut List) {
+    let st = l.ui.st;
+    let cur = st.cfg.general.away_colour.clone();
+    let choices = [AWAY, "#ef4444", "#fb923c", "#facc15", "#4ade80", "#38bdf8", ""];
+    let Some(q) = l.row(tr("Away"), tr("The colour of the pill while you are away; T is that of the theme"), choices.len() as f32 * 31.0) else { return };
+    for (i, hex) in choices.into_iter().rev().enumerate() {
+        let r = rect(q.right() - 28.0 - i as f32 * 31.0, q.cy() - 13.0, 26.0, 26.0);
+        l.ui.p.circle(r.cx(), r.cy(), 10.0, drift_core::color::Color::parse(hex).unwrap_or(st.pal.accent));
+        if hex.is_empty() {
+            l.ui.center("T", r, 11.0, 600, drift_core::color::rgb(0x101014));
+        }
+        if hex == cur {
+            l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, l.ui.c.text, l.ui.c.text);
+        }
+        let name = if hex.is_empty() { tr("Like the theme") } else { hex };
+        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.general.away_colour = hex.into()))).role = Role::Radio(hex == cur);
+    }
+}
 fn accent(l: &mut List) {
     let st = l.ui.st;
     let cur = st.cfg.look.accent.clone();
@@ -504,11 +623,11 @@ fn accent(l: &mut List) {
             "windows" => "W",
             _ => "",
         };
-        let own = st.look.accent.filter(|_| *hex == "windows").map(|c| smooth_core::color::readable(smooth_core::color::rgb(c)));
-        let col = own.or(smooth_core::color::Color::parse(hex)).unwrap_or(st.accent);
+        let own = st.look.accent.filter(|_| *hex == "windows").map(|c| drift_core::color::readable(drift_core::color::rgb(c)));
+        let col = own.or(drift_core::color::Color::parse(hex)).or(st.cfg.look.scheme.colours().map(|s| s.0)).unwrap_or(st.accent);
         l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
         if !letter.is_empty() {
-            l.ui.center(letter, r, 11.0, 600, smooth_core::color::rgb(0x101014));
+            l.ui.center(letter, r, 11.0, 600, drift_core::color::rgb(0x101014));
         }
         if *hex == cur {
             l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);

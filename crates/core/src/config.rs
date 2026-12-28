@@ -17,6 +17,10 @@ macro_rules! choice {
 
 choice!(Edge { Bottom, Top });
 choice!(
+    /// Where on its edge the row of islands stands.
+    Align { Center, Left, Right }
+);
+choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
     /// main one, elsewhere those with a window there. `Own`: on each those with a window there; pins stay on the main one.
     AppsOn { Everywhere, MainAndOwn, Own }
@@ -34,8 +38,9 @@ choice!(
     Count { Left, Used }
 );
 choice!(
-    /// How much of the AI limits the bar shows: only rings, one inside the other, or also words.
-    Detail { Rings, Numbers, Names }
+    /// How much of the AI limits the bar shows: a bar for the session and one for the week, only rings, one inside the
+    /// other, or rings with words.
+    Detail { Bars, Rings, Numbers, Names }
 );
 choice!(
     /// Which news of the agents in T3 Code the pill tells: none, only when one cannot go on alone, or also when one is done.
@@ -51,12 +56,45 @@ choice!(
 );
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
+choice!(
+    /// A group of colours: one for what stands out and one for the glass. `Auto` takes them from the wallpaper.
+    Scheme { Auto, Indigo, Ocean, Forest, Sunset, Rose, Frost, Gold }
+);
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+
+impl Scheme {
+    pub fn name(self) -> &'static str {
+        match self {
+            Scheme::Auto => "Auto",
+            Scheme::Indigo => "Indigo",
+            Scheme::Ocean => "Ocean",
+            Scheme::Forest => "Forest",
+            Scheme::Sunset => "Sunset",
+            Scheme::Rose => "Rose",
+            Scheme::Frost => "Frost",
+            Scheme::Gold => "Gold",
+        }
+    }
+    /// The accent and the glass.
+    pub fn colours(self) -> Option<(Color, Color)> {
+        let (accent, glass) = match self {
+            Scheme::Auto => return None,
+            Scheme::Indigo => (0x9d8cff, 0x3a2f8f),
+            Scheme::Ocean => (0x38bdf8, 0x14507a),
+            Scheme::Forest => (0x4ade80, 0x1f5c3a),
+            Scheme::Sunset => (0xfb923c, 0x7a2f2f),
+            Scheme::Rose => (0xf472b6, 0x7a2450),
+            Scheme::Frost => (0xa5d8ff, 0x3f5873),
+            Scheme::Gold => (0xfacc15, 0x6b4f16),
+        };
+        Some((crate::color::rgb(accent), crate::color::rgb(glass)))
+    }
+}
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -105,6 +143,12 @@ pub enum Island {
     Wallpaper,
     Tray,
     ShowDesktop,
+    /// The microphone of the assistant.
+    Talk,
+    /// What is playing, with its buttons. Only there while something is.
+    Player,
+    /// Away from the keyboard: one click marks it.
+    Away,
 }
 
 impl Island {
@@ -122,14 +166,17 @@ impl Island {
         Island::Wallpaper,
         Island::Tray,
         Island::ShowDesktop,
+        Island::Talk,
+        Island::Player,
+        Island::Away,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
-        matches!(self, Island::Pill | Island::Apps | Island::Status)
+        matches!(self, Island::Pill | Island::Apps | Island::Status | Island::Talk)
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub general: General,
@@ -142,6 +189,69 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    /// What opens when somebody says the words for it.
+    pub setups: Vec<Setup>,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            general: Default::default(),
+            look: Default::default(),
+            bar: Default::default(),
+            home: Default::default(),
+            weather: Default::default(),
+            search: Default::default(),
+            alerts: Default::default(),
+            games: Default::default(),
+            feeds: Default::default(),
+            ai: Default::default(),
+            setups: vec![Setup::new("start work")],
+        }
+    }
+}
+
+/// Apps and websites that open together.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Setup {
+    /// What the user says for it, such as “start work”.
+    pub say: String,
+    #[serde(default)]
+    pub items: Vec<WorkItem>,
+}
+impl Setup {
+    /// More than that is not something to say.
+    const LONGEST: usize = 40;
+    pub fn new(say: &str) -> Setup {
+        Setup { say: Setup::words(say), items: vec![] }
+    }
+    /// As the user wrote it, without what does not belong there.
+    pub fn words(say: &str) -> String {
+        say.replace(['“', '”', '"', '\n'], " ").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(Self::LONGEST).collect()
+    }
+    /// What tells it from the others: “work” in “start work” and in “my work setup”.
+    fn heart(say: &str) -> String {
+        let say = say.to_lowercase();
+        let all: Vec<&str> = say.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        let rest: Vec<&str> = all.iter().copied().filter(|w| !["start", "open", "launch", "my", "the", "setup", "setups", "apps", "app"].contains(w)).collect();
+        if rest.is_empty() { all } else { rest }.join(" ")
+    }
+}
+/// The one that is meant.
+pub fn find_setup(all: &[Setup], say: &str) -> Option<usize> {
+    let want = Setup::heart(say);
+    all.iter().position(|s| Setup::heart(&s.say) == want).filter(|_| !want.is_empty())
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkItem {
+    pub name: String,
+    /// The id of an app, or the address of a web page.
+    pub open: String,
+}
+impl WorkItem {
+    pub fn site(&self) -> bool {
+        self.open.starts_with("https://") || self.open.starts_with("http://")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -157,7 +267,20 @@ pub struct General {
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
+    /// Win+J talks to the assistant, and stops it.
+    pub talk_key: bool,
+    /// Say on the bar how to begin, while nothing goes on.
+    /// The colour of being away, or empty for that of the theme.
+    pub away_colour: String,
+    pub talk_hint: bool,
     pub clock: Clock,
+    /// A second clock under the first: how Windows calls the time zone. Empty for none.
+    pub second_clock: String,
+    /// A light next to it: whether they are at work there.
+    pub office: bool,
+    /// From and to, in whole hours there.
+    pub office_start: u8,
+    pub office_end: u8,
     pub week_starts_monday: bool,
     pub welcomed: bool,
     /// Ask GitHub for new versions.
@@ -171,7 +294,8 @@ pub struct Look {
     pub glass: Glass,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
-    /// `#rrggbb`; empty follows the wallpaper.
+    pub scheme: Scheme,
+    /// `#rrggbb`; empty follows the scheme, or the wallpaper without one.
     pub accent: String,
     pub font: String,
     pub style: MotionStyle,
@@ -184,7 +308,11 @@ pub struct Look {
 #[serde(default)]
 pub struct Bar {
     pub edge: Edge,
+    pub align: Align,
     pub order: Vec<Island>,
+    /// Up to which version islands have been offered; new ones are added once and then left to the user.
+    #[serde(default)]
+    pub known: u8,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -202,13 +330,24 @@ pub struct Bar {
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
+    /// What is open stands together, with a line before the rest.
+    pub open_first: bool,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
 }
 
+/// Counts up when an island is added that everybody should see once.
+const KNOWN: u8 = 2;
+
 impl Bar {
+    /// A new island goes to the end, but the assistant and the button for the desktop stay behind it.
+    pub fn add(&mut self, i: Island) {
+        let last = |o: &Island| *o == Island::ShowDesktop || matches!(o, Island::Talk | Island::Away) && i != Island::ShowDesktop;
+        let at = self.order.len() - self.order.iter().rev().take_while(|o| last(o)).count();
+        self.order.insert(at, i);
+    }
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
@@ -231,6 +370,10 @@ impl Bar {
 #[serde(default)]
 pub struct Home {
     pub media: bool,
+    /// The small video of the browser comes by itself when the window that plays is minimized.
+    pub pop_out: bool,
+    /// Apps that make sound and are no players: a part of their name each.
+    pub not_players: Vec<String>,
     pub timer: bool,
     pub stash: bool,
     pub todo: bool,
@@ -302,6 +445,8 @@ pub struct Ai {
     pub accounts: BTreeMap<String, Seat>,
 }
 
+/// Between pink and red, and like nothing else on the bar.
+pub const AWAY: &str = "#ee5b82";
 impl Default for General {
     fn default() -> Self {
         Self {
@@ -313,7 +458,14 @@ impl Default for General {
             alt_tab: true,
             media_keys: true,
             clips_key: true,
+            talk_key: true,
+            away_colour: AWAY.into(),
+            talk_hint: true,
             clock: Clock::Auto,
+            second_clock: String::new(),
+            office: true,
+            office_start: 9,
+            office_end: 17,
             week_starts_monday: true,
             welcomed: false,
             updates: true,
@@ -326,6 +478,7 @@ impl Default for Look {
             theme: Theme::Auto,
             glass: Glass::Live,
             tint: 0.62,
+            scheme: Scheme::Auto,
             accent: String::new(),
             font: String::new(),
             style: MotionStyle::Springy,
@@ -340,10 +493,13 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            align: Align::Center,
+            order: vec![Status, Pill, Player, Apps, Ai, Talk, Away],
+            known: KNOWN,
             all_screens: true,
             apps_on: AppsOn::Everywhere,
-            floating_panels: false,
+            floating_panels: true,
+            open_first: true,
             hide: Hide::Never,
             reserve_space: true,
             icon_size: 26.0,
@@ -359,9 +515,16 @@ impl Default for Bar {
         }
     }
 }
+impl Home {
+    /// Is that a player? A bot that talks tells Windows the same as one that plays music.
+    pub fn plays(not: &[String], app: &str) -> bool {
+        let app = app.to_lowercase();
+        !not.iter().any(|n| !n.is_empty() && app.contains(&n.to_lowercase()))
+    }
+}
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, pop_out: true, not_players: vec!["bot".into()], timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -392,7 +555,7 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Bars, warn: true, accounts: BTreeMap::new() }
     }
 }
 impl Ai {
@@ -435,6 +598,12 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            setups: match (t.get("setups"), t.get("work")) {
+                (Some(s), _) => s.as_array().into_iter().flatten().filter_map(|s| s.clone().try_into().ok()).collect(),
+                // From when there was only one.
+                (None, Some(w)) => vec![Setup { items: w.clone().try_into().unwrap_or_default(), ..Setup::new("start work") }],
+                _ => Config::default().setups,
+            },
         };
         c.repair();
         c
@@ -455,11 +624,37 @@ impl Config {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
+        // Settings from before there was an assistant. What nobody has changed since follows the new defaults.
+        if !self.bar.order.contains(&Island::Talk) {
+            use Island::*;
+            if self.bar.order == [Disk, Memory, Cpu, Status, Pill, Apps, Ai] {
+                self.bar.order = Bar::default().order;
+            } else {
+                self.bar.add(Talk);
+            }
+            if self.ai.detail == Detail::Rings {
+                self.ai.detail = Detail::Bars;
+            }
+        }
+        if self.bar.known < 1 && !self.bar.order.contains(&Island::Player) {
+            let at = self.bar.order.iter().position(|i| *i == Island::Pill).map_or(0, |i| i + 1);
+            self.bar.order.insert(at, Island::Player);
+        }
+        if self.bar.known < 2 && !self.bar.order.contains(&Island::Away) {
+            let at = self.bar.order.iter().position(|i| *i == Island::Talk).map_or(self.bar.order.len(), |i| i + 1);
+            self.bar.order.insert(at, Island::Away);
+        }
+        self.bar.known = KNOWN;
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        if !self.general.away_colour.is_empty() && Color::parse(&self.general.away_colour).is_none() {
+            self.general.away_colour = AWAY.into();
+        }
+        self.general.office_start = self.general.office_start.min(22);
+        self.general.office_end = self.general.office_end.clamp(self.general.office_start + 1, 23);
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
@@ -481,6 +676,62 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
+    fn a_new_island_is_offered_once() {
+        let old = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\", \"ai\", \"talk\"]\n");
+        assert_eq!(old.bar.order[2], Island::Player);
+        assert_eq!(old.bar.order.last(), Some(&Island::Away), "next to the voice buttons");
+        let mut c = old.clone();
+        c.bar.order.retain(|i| *i != Island::Player);
+        assert!(!Config::parse(&toml::to_string_pretty(&c).unwrap()).bar.order.contains(&Island::Player));
+    }
+    #[test]
+    fn the_work_setup_is_kept() {
+        let item = |n: &str, o: &str| WorkItem { name: n.into(), open: o.into() };
+        let items = vec![item("Slack", "slack!App"), item("notion.so", "https://notion.so/x?v=1")];
+        let mut c = Config::default();
+        c.setups[0].items.clone_from(&items);
+        c.setups.push(Setup::new(" “start  video” "));
+        assert_eq!(c.setups[1].say, "start video");
+        let text = |c: &Config| toml::to_string_pretty(c).unwrap();
+        assert_eq!(Config::parse(&text(&c)).setups, c.setups);
+        assert!(!items[0].site() && items[1].site());
+        // From before there could be more than one.
+        let old = Config::parse("[[work]]\nname = \"Slack\"\nopen = \"slack!App\"\n");
+        assert_eq!((old.setups.len(), old.setups[0].say.as_str(), &old.setups[0].items[..]), (1, "start work", &items[..1]));
+        assert_eq!(Config::parse("work = 3\n").setups, Config::default().setups);
+        // All of them can go.
+        c.setups.clear();
+        assert!(Config::parse(&text(&c)).setups.is_empty());
+    }
+    #[test]
+    fn a_bot_that_talks_is_no_player() {
+        let not = Home::default().not_players;
+        assert!(!Home::plays(&not, "com.example.TalkBot") && !Home::plays(&not, "helperbot.exe"));
+        assert!(["Chrome", "MSEdge", "Brave", "Spotify.exe", "308046B0AF4A39CB"].iter().all(|a| Home::plays(&not, a)));
+        assert!(!Home::plays(&["Notes.exe".into()], "notes.exe") && Home::plays(&["".into()], "x"));
+    }
+    #[test]
+    fn a_setup_is_found_by_what_people_say() {
+        let all = ["start work", "start video", "good morning", "start"].map(Setup::new);
+        let find = |s: &str| find_setup(&all, s);
+        assert_eq!((find("Start work."), find("my work setup"), find("work")), (Some(0), Some(0), Some(0)));
+        assert_eq!((find("open my video apps"), find("Good morning!"), find("start")), (Some(1), Some(2), Some(3)));
+        assert_eq!((find("start personal"), find(""), find("...")), (None, None, None));
+    }
+    #[test]
+    fn every_scheme_is_readable() {
+        use crate::color::Palette;
+        for (accent, glass) in Scheme::ALL.iter().filter_map(|s| s.colours()) {
+            for dark in [true, false] {
+                let p = Palette::new(dark, accent, 0.7).with_glass(glass);
+                assert!(p.text.contrast(p.solid) > 7.0 && p.on_accent.contrast(p.accent) > 4.5, "{accent:?} dark {dark}");
+                assert!(p.accent.contrast(p.solid) > 3.0, "{accent:?} dark {dark}: {}", p.accent.contrast(p.solid));
+            }
+        }
+        assert_eq!(Config::parse("[look]\nscheme = \"ocean\"\n").look.scheme, Scheme::Ocean);
+        assert_eq!(Config::parse("[look]\nscheme = \"mud\"\n").look.scheme, Scheme::Auto);
+    }
+    #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");
         assert!(!c.bar.middle_click_closes);
@@ -491,13 +742,31 @@ mod tests {
     }
 
     #[test]
+    fn settings_from_before_the_assistant() {
+        use Island::*;
+        let old = Config::parse("[bar]\norder = [\"disk\", \"memory\", \"cpu\", \"status\", \"pill\", \"apps\", \"ai\"]\n[ai]\ndetail = \"rings\"\n");
+        assert_eq!((&old.bar.order, old.ai.detail), (&Bar::default().order, Detail::Bars));
+        // Whoever has arranged the bar keeps it that way.
+        let own = Config::parse("[bar]\norder = [\"cpu\", \"status\", \"pill\", \"apps\", \"show-desktop\"]\n");
+        assert_eq!(own.bar.order, [Cpu, Status, Pill, Player, Apps, Talk, Away, ShowDesktop]);
+        // Chosen since, it stays.
+        let rings = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\", \"ai\", \"talk\"]\n[ai]\ndetail = \"rings\"\n");
+        assert_eq!(rings.ai.detail, Detail::Rings);
+        let mut bar = Bar::default();
+        bar.add(Disk);
+        bar.add(ShowDesktop);
+        bar.add(Cpu);
+        assert_eq!(bar.order, [Status, Pill, Player, Apps, Ai, Disk, Cpu, Talk, Away, ShowDesktop]);
+    }
+
+    #[test]
     fn round_trip() {
         let mut c = Config::default();
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
-        assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
-        c.bar.floating_panels = true;
+        assert!(Config::parse("[bar]\nall_screens = false").bar.floating_panels);
+        c.bar.floating_panels = false;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
@@ -545,7 +814,7 @@ mod tests {
     }
     #[test]
     fn a_broken_file_is_kept() {
-        let p = std::env::temp_dir().join(format!("smooth-{}.toml", std::process::id()));
+        let p = std::env::temp_dir().join(format!("drift-{}.toml", std::process::id()));
         std::fs::write(&p, "[look\ntint = 0.5").unwrap();
         assert_eq!(Config::load(&p), Config::default());
         let copy = p.with_extension("broken.toml");

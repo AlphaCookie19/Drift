@@ -72,6 +72,13 @@ impl Window {
 
 impl Plan {
     /// The one number that stands for the whole plan.
+    /// The limits on everything: the one of the session, then the one of the week. Those of single models are left out.
+    pub fn both(&self, now: i64) -> Vec<Window> {
+        let mut v: Vec<Window> = self.windows.iter().filter(|w| w.label.is_empty()).map(|w| w.current(now)).collect();
+        v.sort_by_key(|w| w.length);
+        v.truncate(2);
+        v
+    }
     pub fn main(&self, which: Number, now: i64) -> Option<Window> {
         // A limit on everything says more than one on a single model.
         let whole: Vec<_> = self.windows.iter().filter(|w| w.label.is_empty()).collect();
@@ -298,9 +305,29 @@ pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
     list.iter().filter_map(plan).collect()
 }
 
+/// How little is left of something that runs out: a battery, or a limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Left {
+    Enough,
+    Low,
+    Critical,
+}
+/// Goes by the whole percent that is shown, so that the colour and the number agree.
+pub fn left(percent: f32) -> Left {
+    match percent.round() {
+        p if p <= 10.0 => Left::Critical,
+        p if p <= 20.0 => Left::Low,
+        _ => Left::Enough,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn low_and_critical() {
+        assert_eq!([100.0, 21.0, 20.4, 20.0, 11.0, 10.0, 0.0].map(left), [Left::Enough, Left::Enough, Left::Low, Left::Low, Left::Low, Left::Critical, Left::Critical]);
+    }
     fn win(used: f32, resets_at: i64, length: i64) -> Window {
         Window { label: String::new(), used, resets_at, length }
     }

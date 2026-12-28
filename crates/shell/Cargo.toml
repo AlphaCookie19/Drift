@@ -1,5 +1,5 @@
 [package]
-name = "smooth-shell"
+name = "drift-shell"
 description = "A shell for Windows 11: a floating bar of glass islands and a pill that turns into whatever you need"
 version.workspace = true
 edition.workspace = true
@@ -8,15 +8,16 @@ authors.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "smooth"
+name = "drift"
 path = "src/main.rs"
 
 [dependencies]
-smooth-core.workspace = true
-smooth-motion.workspace = true
-smooth-compose.workspace = true
-smooth-platform.workspace = true
+drift-core.workspace = true
+drift-motion.workspace = true
+drift-compose.workspace = true
+drift-platform.workspace = true
 serde_json.workspace = true
+whisper-rs = { version = "0.16", default-features = false }
 windows.workspace = true
 windows-core.workspace = true
 windows-numerics.workspace = true

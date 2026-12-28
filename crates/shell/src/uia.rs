@@ -11,9 +11,9 @@ use crate::state::{Act, Field, What};
 use crate::surface::Place;
 use crate::ui::Role;
 use crate::win::{self, Ev};
-use smooth_core::config::Island;
-use smooth_core::Rect;
-use smooth_platform::util::{hwnd, id as handle};
+use drift_core::config::Island;
+use drift_core::Rect;
+use drift_platform::util::{hwnd, id as handle};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -80,7 +80,7 @@ fn surface_no(s: Slot) -> usize {
         Slot::Menu => 1,
         Slot::Sheet => 2,
         Slot::Pop => 3,
-        Slot::Bar(i) => 4 + Island::ALL.iter().position(|x| *x == i).unwrap_or(0),
+        Slot::Bar(i) => 5 + Island::ALL.iter().position(|x| *x == i).unwrap_or(0),
     }
 }
 fn encode(s: Slot, p: Place) -> usize {
@@ -95,7 +95,7 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
         1 => Slot::Menu,
         2 => Slot::Sheet,
         3 => Slot::Pop,
-        n => Slot::Bar(*Island::ALL.get(n.checked_sub(4)?)?),
+        n => Slot::Bar(*Island::ALL.get(n.checked_sub(5)?)?),
     };
     let n = id & 0x3ffff;
     Some((slot, if id >> 19 & 1 == 1 { Place::Body(n) } else { Place::Chrome(n) }))
@@ -164,7 +164,7 @@ pub fn announce(a: &App, text: &str) {
     if let Some(s) = a.screens.iter().find(|s| s.m.id == a.st.monitor) {
         let root: IRawElementProviderSimple = Root { win: s.input }.into();
         unsafe {
-            let _ = UiaRaiseNotificationEvent(&root, NotificationKind_Other, NotificationProcessing_ImportantMostRecent, &BSTR::from(text), &BSTR::from("smooth"));
+            let _ = UiaRaiseNotificationEvent(&root, NotificationKind_Other, NotificationProcessing_ImportantMostRecent, &BSTR::from(text), &BSTR::from("drift"));
         }
     }
 }
@@ -230,7 +230,7 @@ impl IRawElementProviderSimple_Impl for Root_Impl {
     }
     fn GetPropertyValue(&self, p: UIA_PROPERTY_ID) -> Result<VARIANT> {
         Ok(match p {
-            UIA_NamePropertyId => VARIANT::from(smooth_core::APP),
+            UIA_NamePropertyId => VARIANT::from(drift_core::APP),
             UIA_ControlTypePropertyId => VARIANT::from(UIA_PaneControlTypeId.0),
             UIA_IsKeyboardFocusablePropertyId => VARIANT::from(true),
             _ => VARIANT::default(),

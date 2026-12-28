@@ -2,11 +2,11 @@
 use crate::search;
 use crate::state::*;
 use crate::ui::*;
-use smooth_compose::painter::Shared;
-use smooth_core::i18n::tr;
-use smooth_core::rect;
-use smooth_core::removal::{self, Remove};
-use smooth_core::stash::StashKind;
+use drift_compose::painter::Shared;
+use drift_core::i18n::tr;
+use drift_core::rect;
+use drift_core::removal::{self, Remove};
+use drift_core::stash::StashKind;
 
 struct Item {
     glyph: char,
@@ -60,7 +60,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 v.push(None);
                 v.push(i(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
                 // Explorer is also the desktop.
-                if !id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER) {
+                if !id.eq_ignore_ascii_case(drift_core::tasks::EXPLORER) {
                     v.push(bad(g::STOP, tr("End task"), Act::EndTask(id.clone())));
                 }
             }
@@ -83,13 +83,17 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
+        Menu::Quit => {
+            let first = Item { glyph: QUESTION, label: tr("Are you sure you want to quit Drift?").into(), act: Act::None, bad: false };
+            vec![Some(first), None, bad(g::SIGN_OUT, tr("Quit"), Act::Quit), i(g::CLOSE, tr("Cancel"), Act::None)]
+        }
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
         }
         Menu::Bar => {
             let mut v = vec![];
             if st.update.newer().is_some() {
-                v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
+                v = vec![i(g::DOWNLOAD, tr("Update Drift"), Act::Open(What::Update)), None];
             }
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
@@ -98,7 +102,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
                 None,
-                i(g::CLOSE, tr("Quit"), Act::Quit),
+                i(g::SIGN_OUT, tr("Quit"), Act::Open(What::Menu(Menu::Quit))),
             ]);
             v
         }
@@ -106,11 +110,21 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let now = st.cfg.general.language.as_str();
             let line = |code: &str, label: &str| {
                 let chosen = code.to_string();
-                let act = Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| c.general.language = chosen.clone()));
+                let act = Act::Set(std::rc::Rc::new(move |c: &mut drift_core::config::Config| c.general.language = chosen.clone()));
                 i(if now == code { g::CHECK } else { NONE }, label, act)
             };
-            let mut v = vec![line(smooth_core::i18n::AUTO, tr("Auto"))];
-            v.extend(smooth_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
+            let mut v = vec![line(drift_core::i18n::AUTO, tr("Auto"))];
+            v.extend(drift_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
+            v
+        }
+        Menu::Zone => {
+            let now = st.cfg.general.second_clock.as_str();
+            let line = |key: &'static str, label: &str| {
+                let act = Act::Set(std::rc::Rc::new(move |c: &mut drift_core::config::Config| c.general.second_clock = key.into()));
+                i(if now == key { g::CHECK } else { NONE }, label, act)
+            };
+            let mut v = vec![line("", tr("Off"))];
+            v.extend(drift_core::zones::ALL.iter().map(|z| line(z.key, z.name)));
             v
         }
         Menu::Power => vec![

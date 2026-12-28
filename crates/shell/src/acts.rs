@@ -5,13 +5,13 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
-use smooth_core::edit::TextBox;
-use smooth_core::i18n::tr;
-use smooth_core::removal::Remove;
-use smooth_core::stash::StashKind;
-use smooth_core::store::{OwnEvent, Todo};
-use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use drift_core::edit::TextBox;
+use drift_core::i18n::tr;
+use drift_core::removal::Remove;
+use drift_core::stash::StashKind;
+use drift_core::store::{OwnEvent, Todo};
+use drift_core::{quickadd, Rect};
+use drift_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
@@ -56,11 +56,21 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
+                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Talk | What::Widget(drift_core::config::Island::Apps))).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
             Act::Close => self.close(true),
+            Act::Talk => self.talk(),
+            Act::TalkMute => self.talk_mute(),
+            Act::Dictate => self.dictate(),
+            Act::GetEars => {
+                self.st.ears = crate::hear::Ears::Fetching(0.0);
+                crate::hear::fetch(&self.link);
+                self.dirty |= topic::PILL;
+            }
+            Act::TalkEnd => self.talk_end(),
+            Act::TalkAnswer(yes) => self.talk_answer(yes),
 
             Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
@@ -141,13 +151,19 @@ impl App {
 
             Act::Media(c) => {
                 if c == media::Cmd::Toggle {
+                    self.show_if_minimized();
                     // Do not wait for the player to answer.
                     if let Some(t) = &mut self.st.track {
                         (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
                         self.dirty |= topic::MEDIA;
                     }
                 }
-                let _ = self.to.media.send(c);
+                self.player(c);
+            }
+            Act::Skip(s) => {
+                if let Some(to) = self.st.track.as_ref().map(|t| t.now() + s) {
+                    self.seek(to);
+                }
             }
             Act::Timer(s) => self.timer(s, false),
             Act::Focus => self.timer(self.st.cfg.home.focus_minutes * 60, true),
@@ -207,7 +223,7 @@ impl App {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
-                if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
+                if let Some(link) = drift_platform::agents::root().and_then(|r| drift_platform::agents::link(&r, &id)) {
                     self.act(Act::Url(link), at);
                 }
             }
@@ -252,6 +268,26 @@ impl App {
             }
             Act::Field(f) => self.set_field(Some(f)),
             Act::Submit(f) => self.submit(f),
+            Act::Away(away) => self.mark_away(away),
+            Act::Report => {
+                let text = self.report();
+                self.copy(&text);
+                self.say(tr("Copied"), tr("Paste it where you want to send it."));
+            }
+            Act::DropSetup(n) => {
+                // First what was being typed is kept, then the numbers behind it change.
+                self.set_field(None);
+                self.set(|c| {
+                    if n < c.setups.len() {
+                        c.setups.remove(n);
+                    }
+                });
+                self.setup_fields();
+            }
+            Act::Video => match self.playing_window() {
+                Some(w) => self.pop_out(w, true),
+                None => self.no_video(),
+            },
             Act::Result(i) => {
                 if let Some(h) = self.st.results.get(i).cloned() {
                     self.act(h.act, at);
@@ -460,7 +496,7 @@ impl App {
     fn show(&mut self, id: &str) {
         // On whatever screen it is.
         let all: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| w.hwnd).collect();
-        let Some(w) = smooth_core::tasks::to_show(&all, self.st.active) else {
+        let Some(w) = drift_core::tasks::to_show(&all, self.st.active) else {
             return self.launch(id.to_string(), false);
         };
         self.close(false);
@@ -475,7 +511,16 @@ impl App {
             apps::launch(&id, admin);
         });
     }
-    fn timer(&mut self, secs: i64, focus: bool) {
+    /// Go to that second of what is playing.
+    pub fn seek(&mut self, to: f64) {
+        if let Some(t) = &mut self.st.track {
+            (t.position, t.at) = (to.clamp(0.0, (t.duration - 1.0).max(0.0)), Instant::now());
+            let to = t.position;
+            self.player(media::Cmd::Seek(to));
+            self.dirty |= topic::MEDIA;
+        }
+    }
+    pub fn timer(&mut self, secs: i64, focus: bool) {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
@@ -518,7 +563,7 @@ impl App {
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
     }
-    fn events_changed(&mut self) {
+    pub fn events_changed(&mut self) {
         self.unsaved.own = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::AGENDA;
@@ -590,6 +635,35 @@ impl App {
                     });
                 }
             }
+            Field::Work(n) => {
+                let names: Vec<&str> = self.st.apps.iter().map(|a| a.name.as_str()).collect();
+                let app = drift_core::deeds::pick(&names, &text).map(|i| (self.st.apps[i].name.clone(), self.st.apps[i].id.clone()));
+                let page = || text.contains('.').then(|| drift_core::deeds::site(text.trim()).ok()).flatten().map(|u| (drift_core::deeds::host(&u).to_string(), u));
+                match app.or_else(page) {
+                    Some((name, open)) => {
+                        clear(self);
+                        self.set(|c| {
+                            if let Some(s) = c.setups.get_mut(n).filter(|s| !s.items.iter().any(|w| w.open == open)) {
+                                s.items.push(drift_core::config::WorkItem { name, open })
+                            }
+                        });
+                    }
+                    None if text.trim().is_empty() => {}
+                    None => self.say(tr("There is no app or website like that"), &text),
+                }
+            }
+            Field::NewSetup => {
+                let new = drift_core::config::Setup::new(&text);
+                if new.say.is_empty() {
+                    return;
+                }
+                if drift_core::config::find_setup(&self.st.cfg.setups, &new.say).is_some() {
+                    return self.say(tr("There is a setup like that already"), &new.say);
+                }
+                clear(self);
+                self.set(|c| c.setups.push(new));
+                self.setup_fields();
+            }
             Field::Limits => {
                 // Explorer copies paths in quotes.
                 let from = text.trim().trim_matches('"').to_string();
@@ -607,8 +681,74 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Talk => {
+                if !text.is_empty() {
+                    clear(self);
+                    self.talk_request(text);
+                }
+            }
+            Field::Name | Field::Font | Field::Github | Field::Say(_) => self.set_field(None),
         }
+    }
+    /// Bring the words of the setups into their fields.
+    pub fn setup_fields(&mut self) {
+        self.st.drafts.retain(|f, _| !matches!(f, Field::Say(_) | Field::Work(_)));
+        for (i, s) in self.st.cfg.setups.iter().enumerate() {
+            self.st.drafts.insert(Field::Say(i), TextBox::new(&s.say));
+        }
+        self.dirty |= topic::EDIT | topic::VIEW;
+    }
+    /// The browser window that plays: the one with the title of the video, or the only one there is.
+    pub fn playing_window(&self) -> Option<isize> {
+        let t = self.st.track.as_ref().filter(|t| t.in_browser())?;
+        let windows = self.st.wins.iter().filter_map(|w| Some((self.st.owner.get(&w.hwnd)?.as_str(), w.aumid.as_str(), w.exe.as_str())));
+        let app = drift_core::tasks::media_owner(&t.app, windows)?;
+        let own: Vec<_> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == app)).collect();
+        let named = own.iter().find(|w| !t.title.is_empty() && w.title.contains(&t.title));
+        named.or(own.first().filter(|_| own.len() == 1)).map(|w| w.hwnd)
+    }
+    /// No titles of windows or pages, and nothing anybody wrote: names of apps, and how things went.
+    fn report(&self) -> String {
+        use drift_platform::{buttons, media, tray, video};
+        let players = media::known().map_or("no answer".into(), |v| v.iter().map(|(a, on)| format!("{a}{}", if *on { " (playing)" } else { "" })).collect::<Vec<_>>().join(", "));
+        let bar: Vec<String> = buttons::last().into_iter().map(|b| format!("  {} | {}", b.app, b.texts.join(" | "))).collect();
+        format!(
+            "Drift {}\nGlass: {:?}, tint {:.2}, Windows transparency {}\nPlayers: {players}\nOn minimizing: {}\nSmall video: {}\nBadges received: {}, shown: {}, from before: {:?}\nWindows taskbar:\n{}\n",
+            env!("CARGO_PKG_VERSION"),
+            self.st.cfg.look.glass,
+            self.st.cfg.look.tint,
+            self.st.look.transparency,
+            self.away_log,
+            video::steps(),
+            tray::BADGES.load(std::sync::atomic::Ordering::Relaxed),
+            self.st.badges.len(),
+            self.st.counts,
+            bar.join("\n")
+        )
+    }
+    pub fn no_video(&mut self) {
+        self.say(tr("The browser did not show its small video"), tr("On YouTube, right-click the video twice and choose Picture in picture."));
+    }
+    /// Show the video of this browser window on its own, in the small window of the browser. `asked`: with a button.
+    pub fn pop_out(&mut self, window: isize, asked: bool) {
+        if self.popping.is_some_and(|t| t.elapsed() < Duration::from_secs(15)) {
+            return;
+        }
+        self.popping = Some(Instant::now());
+        let link = self.link.clone();
+        util::thread("video", move || link.send(crate::jobs::Msg::Video(drift_platform::video::pop_out(window), asked)));
+    }
+    /// Play is pressed for a video that waits in a minimized browser: it should be seen, too.
+    pub fn show_if_minimized(&mut self) {
+        if !self.st.cfg.home.pop_out || self.st.track.as_ref().is_none_or(|t| t.playing) {
+            return;
+        }
+        if let Some(w) = self.playing_window().filter(|h| self.st.wins.iter().any(|w| w.hwnd == *h && w.minimized)) {
+            self.pop_out(w, false);
+        }
+    }
+    pub fn player(&mut self, c: media::Cmd) {
+        let _ = self.to.media.send(c);
     }
     /// Fields that hold a setting take effect when they are left.
     pub fn commit_field(&mut self) {
@@ -617,6 +757,21 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Say(n) => {
+                let new = drift_core::config::Setup::words(&t);
+                let other = drift_core::config::find_setup(&self.st.cfg.setups, &new).is_some_and(|i| i != n);
+                if other {
+                    self.say(tr("There is a setup like that already"), &new);
+                } else if !new.is_empty() {
+                    self.set(|c| {
+                        if let Some(s) = c.setups.get_mut(n) {
+                            s.say = new;
+                        }
+                    });
+                }
+                // It shows what holds now, also when that did not work.
+                self.setup_fields();
+            }
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
@@ -627,7 +782,7 @@ impl App {
     }
 
     /// The colour under the pointer, and the click that takes it.
-    pub fn picked(&mut self, p: Option<(smooth_core::color::Color, i32, i32, bool)>) {
+    pub fn picked(&mut self, p: Option<(drift_core::color::Color, i32, i32, bool)>) {
         self.shown.picker = None;
         self.dirty |= topic::VIEW;
         let Some((c, x, y, taken)) = p else { return };

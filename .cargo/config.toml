@@ -1,0 +1,8 @@
+# How the speech recognition is built: for any processor with AVX2, not for the one that builds it.
+[env]
+GGML_NATIVE = "OFF"
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
+GGML_BMI2 = "ON"

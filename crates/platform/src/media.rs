@@ -1,9 +1,9 @@
 //! What is playing, from whichever app plays it.
 use crate::image::{self, Pixels};
 use crate::Post;
-use std::sync::mpsc::{channel, Sender};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
@@ -30,6 +30,12 @@ pub struct Track {
     pub sources: usize,
 }
 impl Track {
+    /// A page in a browser, so most likely a video.
+    pub fn in_browser(&self) -> bool {
+        // Firefox goes by a number.
+        let app = self.app.to_lowercase();
+        ["chrome", "chromium", "edge", "firefox", "brave", "opera", "vivaldi", "308046b0af4a39cb"].iter().any(|b| app.contains(b))
+    }
     pub fn now(&self) -> f64 {
         let p = self.position + if self.playing { self.at.elapsed().as_secs_f64() } else { 0.0 };
         if self.duration > 0.0 {
@@ -153,15 +159,59 @@ impl Drop for Transport {
 }
 
 const TICKS: f64 = 1e7;
+/// `AsyncStatus::Started`, which has no name here.
+const STARTED: i32 = 0;
+/// How often to look again while nothing plays, in case Windows did not tell.
+const AGAIN: Duration = Duration::from_secs(3);
+
+/// Which players Windows knows of, for the settings to show when one is missing.
+static KNOWN: Mutex<Option<Vec<(String, bool)>>> = Mutex::new(None);
+/// Apps that are not to be taken for players, as in the settings.
+static NOT: Mutex<Vec<String>> = Mutex::new(vec![]);
+/// Send `Cmd::Sessions` after changing them.
+pub fn ignore(apps: &[String]) {
+    if let Ok(mut n) = NOT.lock() {
+        *n = apps.to_vec();
+    }
+}
+fn is_player(s: &Session) -> bool {
+    let name = s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
+    NOT.lock().is_ok_and(|n| drift_core::config::Home::plays(&n, &name))
+}
+/// The players and whether they play; `None` while Windows does not answer.
+pub fn known() -> Option<Vec<(String, bool)>> {
+    KNOWN.lock().ok().and_then(|k| k.clone())
+}
+
+/// The result of something that is under way. A player that never answers must not hold up everything else.
+macro_rules! wait {
+    ($a:expr) => {{
+        let (a, since) = ($a.ok()?, Instant::now());
+        while a.Status().ok()?.0 == STARTED {
+            if since.elapsed() > Duration::from_secs(2) {
+                let _ = a.Cancel();
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        a.GetResults().ok()?
+    }};
+}
+fn manager() -> Option<Manager> {
+    Some(wait!(Manager::RequestAsync()))
+}
+fn words(s: &Session) -> Option<GlobalSystemMediaTransportControlsSessionMediaProperties> {
+    Some(wait!(s.TryGetMediaPropertiesAsync()))
+}
 
 fn cover(r: &IRandomAccessStreamReference) -> Option<Pixels> {
-    let s = r.OpenReadAsync().ok()?.join().ok()?;
+    let s = wait!(r.OpenReadAsync());
     let n = s.Size().ok()?;
     if n == 0 || n > 20_000_000 {
         return None;
     }
     let rd = DataReader::CreateDataReader(&s.GetInputStreamAt(0).ok()?).ok()?;
-    rd.LoadAsync(n as u32).ok()?.join().ok()?;
+    wait!(rd.LoadAsync(n as u32));
     let mut b = vec![0u8; n as usize];
     rd.ReadBytes(&mut b).ok()?;
     image::decode(&b, 400).ok()
@@ -227,7 +277,13 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
     let (tx, rx) = channel();
     let own = tx.clone();
     crate::util::thread("media", move || {
-        let Ok(m) = Manager::RequestAsync().and_then(|a| a.join()) else { return };
+        // Right after signing in Windows may not be ready for this.
+        let m = loop {
+            match manager() {
+                Some(m) => break m,
+                None => std::thread::sleep(AGAIN),
+            }
+        };
         let send = own.clone();
         let _ = m.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
             let _ = send.send(Cmd::Sessions);
@@ -249,7 +305,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut all: Vec<Session> = vec![];
         loop {
             if cmd == Cmd::Sessions {
-                all = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
+                all = m.GetSessions().map(|v| v.into_iter().filter(is_player).collect()).unwrap_or_default();
                 // A stale preview click must never control a replacement session.
                 transports = all
                     .iter()
@@ -266,6 +322,15 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             }
             if matches!(cmd, Cmd::Sessions | Cmd::Players) {
                 let next: Vec<_> = transports.iter().filter_map(|p| p.state().ok()).collect();
+                if let Ok(mut k) = KNOWN.lock() {
+                    let state = |s: Session| {
+                        Some((
+                            s.SourceAppUserModelId().ok()?.to_string(),
+                            s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|s| s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing),
+                        ))
+                    };
+                    *k = m.GetSessions().ok().map(|v| v.into_iter().filter_map(state).collect());
+                }
                 if players != next {
                     players = next;
                     post_players(players.clone());
@@ -276,12 +341,23 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 let at = watch.as_ref().and_then(|w| all.iter().position(|s| name(s) == name(&w.session))).unwrap_or(0);
                 picked = Some(name(&all[(at + 1) % all.len()]));
             }
-            if matches!(cmd, Cmd::Sessions | Cmd::Other) || watch.is_none() {
-                let chosen = picked.as_ref().and_then(|p| all.iter().find(|s| name(s) == *p).cloned()).or_else(|| m.GetCurrentSession().ok());
+            if matches!(cmd, Cmd::Sessions | Cmd::Other | Cmd::Players) || watch.is_none() {
+                let plays = |s: &Session| s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|s| s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+                let chosen = picked.as_ref().and_then(|p| all.iter().find(|s| name(s) == *p).cloned()).or_else(|| {
+                    // What Windows calls the current one can be missing, or silent while another one plays.
+                    let current = m.GetCurrentSession().ok().filter(is_player);
+                    current.clone().filter(plays).or_else(|| all.iter().find(|s| plays(s)).cloned()).or(current).or_else(|| all.first().cloned())
+                });
                 let same = matches!((&watch, &chosen), (Some(w), Some(c)) if w.session == *c);
                 if !same {
                     watch = chosen.and_then(|c| Watch::new(c, &own).ok());
                     cmd = Cmd::Song;
+                    // Show that something plays before asking what, which can take a while.
+                    song = Default::default();
+                    if let Some(t) = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| t.playing) {
+                        last = Some(t.clone());
+                        post(Some(t));
+                    }
                 }
             }
             if let Some(w) = &watch {
@@ -294,7 +370,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     _ => Ok(()),
                 };
                 if cmd == Cmd::Song {
-                    if let Ok(p) = s.TryGetMediaPropertiesAsync().and_then(|a| a.join()) {
+                    if let Some(p) = words(s) {
                         let title = p.Title().map(|t| t.to_string()).unwrap_or_default();
                         let artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
                         let new = p.Thumbnail().ok().and_then(|t| cover(&t));
@@ -308,13 +384,22 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             } else {
                 song = Default::default();
             }
-            let now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty());
+            let now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty() || t.playing);
             if now != last {
                 last = now.clone();
                 post(now);
             }
-            cmd = match rx.recv() {
+            let idle = !last.as_ref().is_some_and(|t| t.playing);
+            cmd = match if idle { rx.recv_timeout(AGAIN) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } {
                 Ok(c) => c,
+                Err(RecvTimeoutError::Timeout) => {
+                    let now: Vec<Session> = m.GetSessions().map(|v| v.into_iter().filter(is_player).collect()).unwrap_or_default();
+                    if now.iter().map(name).eq(all.iter().map(name)) {
+                        Cmd::Players
+                    } else {
+                        Cmd::Sessions
+                    }
+                }
                 Err(_) => break,
             };
             // Players announce every change several times over.

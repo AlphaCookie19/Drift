@@ -2,8 +2,8 @@
 use crate::image::{self, Pixels};
 use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, text};
 use crate::Post;
-use smooth_core::layout::land;
-use smooth_core::{rect, Rect};
+use drift_core::layout::land;
+use drift_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -200,6 +200,12 @@ pub fn pid(h: HWND) -> u32 {
 }
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
+}
+/// The middle of a window on the screen.
+pub fn middle(h: isize) -> Option<(i32, i32)> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd(h), &mut r) }.ok()?;
+    Some(((r.left + r.right) / 2, (r.top + r.bottom) / 2))
 }
 pub fn activate(h: isize) {
     unsafe {
@@ -527,6 +533,8 @@ pub fn hide_bubble(h: isize) {
 pub enum Change {
     /// Something appeared, disappeared, moved between desktops, was dropped somewhere or minimised.
     List,
+    /// This one has just been minimised.
+    Minimized(isize),
     /// Another process took the foreground.
     Foreground,
     /// The window in front moved or changed size; only with `FOLLOW`.
@@ -559,6 +567,10 @@ pub fn watch(post: Post<Change>) {
             EVENT_SYSTEM_FOREGROUND => {
                 follow(h);
                 Change::Foreground
+            }
+            EVENT_SYSTEM_MINIMIZESTART => {
+                tell(Change::List);
+                Change::Minimized(id(h))
             }
             // It may be on another screen now, which changes the list.
             EVENT_SYSTEM_MOVESIZEEND => Change::List,

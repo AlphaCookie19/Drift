@@ -1,19 +1,20 @@
 //! Everything the interface can show, and everything it can ask for.
-use smooth_compose::Bitmap;
-use smooth_core::agents::{Agent, Phase};
-use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
-use smooth_core::date::{minutes, Date};
-use smooth_core::edit::TextBox;
-use smooth_core::feeds::{Town, Weather};
-use smooth_core::ics::Event;
-use smooth_core::release::{Release, Version};
-use smooth_core::stash::{Sort, Stash};
-use smooth_core::store::{OwnEvent, ScreenTime, Todo};
-use smooth_core::tasks::Task;
-use smooth_core::usage::Plan;
-use smooth_platform as os;
-use smooth_platform::image::Pixels;
+use drift_compose::Bitmap;
+use drift_core::agents::{Agent, Phase};
+use drift_core::color::{Color, Palette};
+use drift_core::config::{Agents, AppsOn, Config, Island};
+use drift_core::date::{minutes, Date};
+use drift_core::edit::TextBox;
+use drift_core::feeds::{Town, Weather};
+use drift_core::ics::Event;
+use drift_core::release::{Release, Version};
+use drift_core::stash::{Sort, Stash};
+use drift_core::store::{OwnEvent, ScreenTime, Todo};
+use drift_core::talk::Talk;
+use drift_core::tasks::Task;
+use drift_core::usage::Plan;
+use drift_platform as os;
+use drift_platform::image::Pixels;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -25,6 +26,8 @@ use std::time::{Duration, Instant};
 pub enum What {
     Island(Island),
     Home,
+    /// The conversation with the assistant.
+    Talk,
     Start,
     Code,
     /// What was copied, to choose from.
@@ -41,6 +44,7 @@ pub enum What {
     Windows(String),
     /// One of them, taken from there by the pointer.
     Carried(isize),
+    /// The player that stays open above the bar.
     Menu(Menu),
     Tip(String),
     Settings(Page),
@@ -68,6 +72,10 @@ pub enum Menu {
     Power,
     /// The languages to choose from.
     Language,
+    /// Of the second clock.
+    Zone,
+    /// Really?
+    Quit,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
@@ -82,13 +90,14 @@ pub enum Page {
     Search,
     Alerts,
     Keys,
+    Setups,
     Ai,
     Feeds,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Setups, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,6 +120,12 @@ pub enum Field {
     Calendar,
     /// A file or address with limits.
     Limits,
+    /// An app or a page for a setup, what to say for it, and the words for a new one.
+    Work(usize),
+    Say(usize),
+    NewSetup,
+    /// What to ask the assistant.
+    Talk,
     Name,
     Font,
     Filter,
@@ -174,6 +189,8 @@ pub enum Act {
     ShowDesktop,
     CloseWindow(isize),
     Media(os::media::Cmd),
+    /// So many seconds ahead, or back.
+    Skip(f64),
     Timer(i64),
     Focus,
     TimerPause,
@@ -201,6 +218,13 @@ pub enum Act {
     EventDelete(usize),
     Field(Field),
     Submit(Field),
+    Away(bool),
+    /// Put what is needed to find a mistake on the clipboard.
+    Report,
+    /// Delete a setup.
+    DropSetup(usize),
+    /// The real video in a small window.
+    Video,
     Slide(Slide),
     Result(usize),
     Session(Session),
@@ -229,6 +253,17 @@ pub enum Act {
     /// Ask for a new version now.
     LookForUpdate,
     Update,
+    /// Begin to listen.
+    Talk,
+    TalkMute,
+    /// Begin to dictate, or be done with it.
+    Dictate,
+    /// Get what is needed for it.
+    GetEars,
+    /// Stop what it does, and the conversation.
+    TalkEnd,
+    /// Yes or no to what it asked.
+    TalkAnswer(bool),
     ColorPicker,
     Quit,
     RestartExplorer,
@@ -353,6 +388,10 @@ pub struct State {
     pub accent: Color,
     /// Local time in seconds.
     pub now: i64,
+    /// How far the second clock is ahead, in seconds.
+    pub ahead: Option<i64>,
+    /// Somebody has touched the keyboard or the mouse in the last minutes.
+    pub active_here: bool,
     pub user: String,
 
     pub apps: Vec<os::apps::App>,
@@ -366,11 +405,17 @@ pub struct State {
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
-    pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
+    pub shortcuts: Vec<drift_core::tasks::Shortcut>,
+    /// What apps put on their icon, such as the number of unread messages, by window.
+    pub badges: HashMap<isize, Rc<Bitmap>>,
+    /// The numbers that were on the Windows taskbar before, by app, until the app sends a new one.
+    pub counts: HashMap<String, u32>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     pub wanted: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
+    /// Notifications of the last hours, and whether somebody is here.
+    pub missed: drift_core::missed::Missed,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
@@ -393,6 +438,13 @@ pub struct State {
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
+    pub talk: Option<Talk>,
+    /// The model of the assistant, once it has said so.
+    pub model: Option<String>,
+    pub ears: crate::hear::Ears,
+    /// Somebody wanted to dictate before there was anything to hear with.
+    pub wants_ears: bool,
+    pub dictate: crate::hear::Dictate,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -438,9 +490,11 @@ pub struct State {
 
 impl State {
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
-        let accent = smooth_core::color::rgb(0x7aa2f7);
+        let accent = drift_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
         State {
+            ahead: None,
+            active_here: true,
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
             look,
@@ -479,6 +533,11 @@ impl State {
             notes: vec![],
             notes_denied: false,
             toast: None,
+            talk: None,
+            model: None,
+            ears: crate::hear::Ears::Missing,
+            wants_ears: false,
+            dictate: crate::hear::Dictate::Off,
             code: None,
             shot: None,
             volume_until: None,
@@ -497,6 +556,9 @@ impl State {
             wallpaper: None,
             wallpapers: vec![],
             recent: vec![],
+            badges: HashMap::new(),
+            counts: HashMap::new(),
+            missed: Default::default(),
             timer: None,
             tab: Tab::Stash,
             day: Date::of(now),
@@ -520,7 +582,7 @@ impl State {
         Date::of(self.now)
     }
     pub fn h24(&self) -> bool {
-        use smooth_core::config::Clock;
+        use drift_core::config::Clock;
         match self.cfg.general.clock {
             Clock::Auto => self.look.h24,
             Clock::H24 => true,
@@ -528,7 +590,20 @@ impl State {
         }
     }
     pub fn clock(&self, minutes: i64) -> String {
-        smooth_core::date::clock(minutes, self.h24())
+        drift_core::date::clock(minutes, self.h24())
+    }
+    pub fn office(&self) -> Option<drift_core::zones::Office> {
+        let g = &self.cfg.general;
+        let zone = drift_core::zones::find(&g.second_clock).filter(|_| g.office);
+        zone.and(self.ahead).map(|a| drift_core::zones::office(self.now + a, g.office_start, g.office_end, self.active_here))
+    }
+    /// The second clock: where it is, and what it shows. With the day when that is another one there.
+    pub fn second_clock(&self) -> Option<String> {
+        let at = self.now + self.ahead?;
+        let place = drift_core::zones::find(&self.cfg.general.second_clock)?.short;
+        let day = drift_core::date::Date::of(at);
+        let day = if day == self.today() { String::new() } else { format!(" {}", drift_core::i18n::weekday_short(day.weekday())) };
+        Some(format!("{place} {}{day}", self.clock(drift_core::date::minutes(at))))
     }
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())
@@ -576,10 +651,13 @@ impl State {
     }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
-        if !self.own_only(monitor) {
-            return self.tasks.clone();
+        let tasks =
+            if self.own_only(monitor) { drift_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor)) } else { self.tasks.clone() };
+        if self.cfg.bar.open_first {
+            drift_core::tasks::open_first(tasks)
+        } else {
+            tasks
         }
-        smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
     }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
@@ -593,6 +671,8 @@ impl State {
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
+        // It has an island of its own.
+        let own = self.cfg.bar.order.contains(&Island::Player);
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
@@ -606,13 +686,13 @@ impl State {
             Pill::Code
         } else if self.timer.is_some() {
             Pill::Timer
-        } else if self.track.as_ref().is_some_and(|t| t.playing) {
+        } else if self.track.as_ref().is_some_and(|t| t.playing) && !own {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {
             Pill::Next(start, title.into())
         } else if !self.busy_agents().is_empty() {
             Pill::Agents
-        } else if self.track.is_some() {
+        } else if self.track.is_some() && !own {
             Pill::Media
         } else {
             Pill::Idle

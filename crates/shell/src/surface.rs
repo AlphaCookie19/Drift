@@ -3,14 +3,14 @@
 use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
-use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
-use smooth_compose::play;
-use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
-use smooth_core::color::Color;
-use smooth_core::config::Edge;
-use smooth_core::{rect, Rect};
-use smooth_motion::{Motion, Spring};
+use drift_compose::glass::{fade, go, scale, zoom};
+use drift_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use drift_compose::play;
+use drift_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
+use drift_core::color::Color;
+use drift_core::config::Edge;
+use drift_core::{rect, Rect};
+use drift_motion::{Motion, Spring};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -55,6 +55,9 @@ pub enum Place {
     Body(usize),
 }
 
+/// How wide the strip on the right edge is that can be dragged to scroll.
+const GRIP: f32 = 12.0;
+
 /// The scrolled part. It is painted in strips, and only the ones near the view exist.
 struct Body {
     clip: ContainerVisual,
@@ -85,8 +88,8 @@ impl Body {
         let hover = Frame::new(cx.gfx, (a.w, total * k), 0.0, cx.st.pal.glow)?;
         scroller.Children()?.InsertAtTop(&hover.visual)?;
         let thumb = c.CreateSpriteVisual()?;
-        thumb.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(cx.st.pal.faint))?)?;
-        thumb.SetOpacity(0.0)?;
+        thumb.SetBrush(&c.CreateColorBrushWithColor(drift_compose::glass::ui_color(cx.st.pal.faint))?)?;
+        thumb.SetOpacity(if total > area.h { 1.0 } else { 0.0 })?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
         Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
@@ -183,10 +186,13 @@ impl Body {
     }
     /// Put the mark on the right edge where the scrolling has got to.
     fn mark(&self, k: f32, spring: Option<Spring>) -> Result<()> {
-        let h = (self.area.h * self.area.h / self.total.max(1.0)).max(24.0);
+        let h = self.thumb_h();
         let y = (self.area.h - h) * self.scroll / self.limit().max(1.0);
-        self.thumb.SetSize(Vector2 { X: (3.0 * k).round(), Y: h * k })?;
-        glide(&self.thumb, ((self.area.w - 4.0) * k).round(), y * k, spring)
+        self.thumb.SetSize(Vector2 { X: (4.0 * k).round(), Y: h * k })?;
+        glide(&self.thumb, ((self.area.w - 5.0) * k).round(), y * k, spring)
+    }
+    fn thumb_h(&self) -> f32 {
+        (self.area.h * self.area.h / self.total.max(1.0)).max(24.0)
     }
     fn go(&mut self, cx: &Cx, w: &What, to: f32, spring: Option<Spring>) -> Result<()> {
         let to = to.clamp(0.0, self.limit());
@@ -196,14 +202,7 @@ impl Body {
         self.scroll = to;
         self.paint(cx, w, false)?;
         glide(&self.scroller, 0.0, -(to * cx.scale).round(), spring)?;
-        // Show for a moment where we are.
-        self.mark(cx.scale, spring)?;
-        let a = cx.gfx.compositor.CreateScalarKeyFrameAnimation()?;
-        for (t, v) in [(0.1, 1.0), (0.6, 1.0), (1.0, 0.0)] {
-            a.InsertKeyFrame(t, v)?;
-        }
-        a.SetDuration(smooth_compose::glass::span(Duration::from_millis(900)))?;
-        self.thumb.StartAnimation(h!("Opacity"), &a)
+        self.mark(cx.scale, spring)
     }
     /// Begin where the page before this one had got to.
     fn resume(&mut self, cx: &Cx, w: &What, at: f32) -> Result<()> {
@@ -755,6 +754,20 @@ impl Page {
             Some(b) => b.go(cx, w, b.scroll + by, spring).map(|_| true),
             None => Ok(false),
         }
+    }
+
+    /// Where on the mark at the right edge this point is, if it is there. Beside the mark counts as its middle.
+    pub fn grip(&self, x: f32, y: f32) -> Option<f32> {
+        let b = self.body.as_ref().filter(|b| b.limit() > 0.0 && b.area.contains(x, y) && x >= b.area.right() - GRIP)?;
+        let h = b.thumb_h();
+        let on = y - b.area.y - (b.area.h - h) * b.scroll / b.limit();
+        Some(if (0.0..=h).contains(&on) { on } else { h / 2.0 })
+    }
+    /// The mark is dragged; `grip` is where it was taken.
+    pub fn drag(&mut self, cx: &Cx, w: &What, y: f32, grip: f32) -> Result<()> {
+        let Some(b) = self.body.as_mut() else { return Ok(()) };
+        let way = (b.area.h - b.thumb_h()).max(1.0);
+        b.go(cx, w, (y - b.area.y - grip) / way * b.limit(), None)
     }
 
     fn leave(&self, time: Duration) -> Result<()> {

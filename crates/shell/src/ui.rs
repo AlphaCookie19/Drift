@@ -1,9 +1,9 @@
 //! The controls. A view is a function that draws itself and says what can be clicked;
 //! anything that has to move is declared here and carried out by the compositor.
 use crate::state::*;
-use smooth_compose::{Align, Bitmap, Painter, TextStyle};
-use smooth_core::color::{Color, Palette};
-use smooth_core::{rect, Rect};
+use drift_compose::{Align, Bitmap, Painter, TextStyle};
+use drift_core::color::{Color, Palette};
+use drift_core::{rect, Rect};
 use std::rc::Rc;
 
 pub mod g {
@@ -26,6 +26,8 @@ pub mod g {
     pub const PAUSE: char = '\u{F8AE}';
     pub const NEXT: char = '\u{F8AD}';
     pub const PREV: char = '\u{F8AC}';
+    pub const BACK_A_BIT: char = '\u{EB9E}';
+    pub const AHEAD_A_BIT: char = '\u{EB9D}';
     pub const BELL: char = '\u{EA8F}';
     pub const CALENDAR: char = '\u{E787}';
     pub const ADD: char = '\u{E710}';
@@ -48,6 +50,7 @@ pub mod g {
     pub const PASTE: char = '\u{E77F}';
     pub const CAMERA: char = '\u{E722}';
     pub const MIC: char = '\u{E720}';
+    pub const MIC_OFF: char = '\u{F781}';
     pub const SUN: char = '\u{E706}';
     pub const NIGHT: char = '\u{F08C}';
     pub const TIMER: char = '\u{E916}';
@@ -139,6 +142,8 @@ pub enum Drawn {
     /// Name to take a letter from while there is no icon.
     Letter(String),
     Dot(Color),
+    /// How many unread messages.
+    Count(u32),
     /// The mark of Start.
     Mark,
 }
@@ -148,6 +153,7 @@ impl PartialEq for Drawn {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
+            (Drawn::Count(a), Drawn::Count(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
         }
@@ -373,7 +379,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
     }
     /// Who a notification is from: their picture with the app in the corner, or just the app.
-    pub fn sender(&self, n: &smooth_platform::notify::Note, r: Rect) {
+    pub fn sender(&self, n: &drift_platform::notify::Note, r: Rect) {
         let app = if n.aumid.is_empty() { IconRef::Glyph(g::BELL) } else { IconRef::App(self.st.sender(n)) };
         match n.face.as_ref().filter(|_| self.p.sees(r)).and_then(|f| Some((self.st.icon(&format!("{}{}", crate::icons::FACE, f.path))?, f.round))) {
             Some((b, round)) => {
@@ -405,13 +411,37 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
-        // Four drops around a point.
-        Drawn::Mark => {
-            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let s = r.h * 0.285;
-                let q = rect(r.cx() + if dx < 0.0 { -s - 1.0 } else { 1.0 }, r.cy() + if dy < 0.0 { -s - 1.0 } else { 1.0 }, s, s);
-                p.fill(q, s * 0.38, if dx * dy > 0.0 { c.accent } else { c.accent.mix(c.text, 0.55) });
-            }
+        Drawn::Count(n) => {
+            p.fill(r, r.h / 2.0, c.bad);
+            let t = if *n > 99 { "99".into() } else { n.to_string() };
+            p.text(&t, r, Ui::style(r.h * if t.len() > 1 { 0.56 } else { 0.68 }, 700, Color::WHITE, Align::Center));
+        }
+        Drawn::Mark => wind(p, c, r.center(r.h * 0.66, r.h * 0.66)),
+    }
+}
+
+/// The mark of the app: a gust of wind curling past.
+pub fn wind(p: &Painter, c: &Palette, r: Rect) {
+    let (hi, lo) = (c.accent.mix(c.text, 0.55), c.accent);
+    // Drawn on the grid of the icon, of which it takes the middle 172 units.
+    let k = r.w / 172.0;
+    let (x, y, w) = (|v: f32| r.x + (v - 40.0) * k, |v: f32| r.y + (v - 42.0) * k, 22.0 * k);
+    for (to, at, col) in [(144.0, 108.0, hi), (176.0, 146.0, lo), (100.0, 184.0, hi)] {
+        p.fill(rect(x(50.0) - w / 2.0, y(at) - w / 2.0, x(to) - x(50.0) + w, w), w / 2.0, col);
+    }
+    p.arc(x(144.0), y(84.0), 24.0 * k, w, -0.25, 0.5, hi);
+    p.arc(x(176.0), y(171.0), 25.0 * k, w, 0.0, 0.75, lo);
+}
+
+/// The sign for Claude: a small sun in its colour.
+pub fn sun(p: &Painter, r: Rect) {
+    let col = drift_core::color::rgb(0xd97757);
+    for i in 0..8 {
+        let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        // Rays that get thinner towards the end.
+        for step in 0..5 {
+            let d = r.w * (0.1 + step as f32 * 0.085);
+            p.circle(r.cx() + c * d, r.cy() + s * d, r.w * (0.085 - step as f32 * 0.009), col);
         }
     }
 }
@@ -426,5 +456,5 @@ pub fn bytes(n: u64) -> String {
         _ => (n / 1024.0, "KB"),
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
-    format!("{} {}", if smooth_core::i18n::decimal_comma() { s.replace('.', ",") } else { s }, smooth_core::i18n::tr(u))
+    format!("{} {}", if drift_core::i18n::decimal_comma() { s.replace('.', ",") } else { s }, drift_core::i18n::tr(u))
 }

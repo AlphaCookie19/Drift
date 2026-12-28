@@ -94,6 +94,10 @@ pub fn clock(minutes: i64, h24: bool) -> String {
 }
 
 /// `1:05`, `1:02:03`.
+/// A countdown is about to end: the last fifth of it, but no more than five minutes.
+pub fn nearly_over(left: f32, total: i64) -> bool {
+    left <= (total as f32 / 5.0).min(300.0)
+}
 pub fn countdown(secs: i64) -> String {
     let s = secs.max(0);
     if s >= 3600 {
@@ -129,6 +133,11 @@ pub fn exact(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_end_of_a_countdown() {
+        let from = |m: i64| (0..=m * 60).rev().find(|l| nearly_over(*l as f32, m * 60)).unwrap();
+        assert_eq!((from(60), from(25), from(15), from(5)), (300, 300, 180, 60));
+    }
     #[test]
     fn round_trips_and_weekdays() {
         for z in -200_000..200_000 {

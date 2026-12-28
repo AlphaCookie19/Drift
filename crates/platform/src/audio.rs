@@ -220,6 +220,54 @@ impl Ears {
     }
 }
 
+/// Set the volume at once and tell what it is now. `of`: an app that plays something, or the whole computer.
+pub fn adjust(of: Option<&str>, to: drift_core::deeds::Level) -> std::result::Result<String, String> {
+    use drift_core::deeds::Level;
+    let bad = |e: Error| e.message();
+    unsafe {
+        let d = enumerator().and_then(|e| e.GetDefaultAudioEndpoint(eRender, eMultimedia)).map_err(|_| "There is nothing to play sound on")?;
+        let told = |v: f32, m: bool| format!("The volume is {:.0}% now{}", v * 100.0, if m { ", muted" } else { "" });
+        let Some(app) = of else {
+            let v = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).map_err(bad)?;
+            match to {
+                Level::Mute(m) => v.SetMute(m, std::ptr::null()).map_err(bad)?,
+                l => {
+                    v.SetMasterVolumeLevelScalar(l.from(v.GetMasterVolumeLevelScalar().map_err(bad)?), std::ptr::null()).map_err(bad)?;
+                    v.SetMute(false, std::ptr::null()).map_err(bad)?;
+                }
+            }
+            return Ok(told(v.GetMasterVolumeLevelScalar().map_err(bad)?, v.GetMute().is_ok_and(|m| m.as_bool())));
+        };
+        let all = controls(&d).map_err(bad)?;
+        let stem = |exe: &str| crate::util::file_stem(exe).to_lowercase();
+        let want = app.to_lowercase();
+        // "Microsoft Edge" is msedge, "Google Chrome" is chrome.
+        let fits = |exe: &str| {
+            let s = stem(exe);
+            !s.is_empty() && (want.contains(&s) || s.contains(&want) || want.split_whitespace().any(|w| w.len() > 2 && s.contains(w) && w != "microsoft" && w != "google"))
+        };
+        let its: Vec<_> = all.iter().filter(|c| fits(&c.2)).collect();
+        if its.is_empty() {
+            let mut names: Vec<String> = all.iter().map(|c| stem(&c.2)).filter(|s| !s.is_empty()).collect();
+            names.sort();
+            names.dedup();
+            return Err(format!("{app} is not playing anything. These have a volume of their own now: {}", if names.is_empty() { "none".into() } else { names.join(", ") }));
+        }
+        let mut now = (0.0, false);
+        for (_, v, _) in its {
+            match to {
+                Level::Mute(m) => v.SetMute(m, std::ptr::null()).map_err(bad)?,
+                l => {
+                    v.SetMasterVolume(l.from(v.GetMasterVolume().map_err(bad)?), std::ptr::null()).map_err(bad)?;
+                    v.SetMute(false, std::ptr::null()).map_err(bad)?;
+                }
+            }
+            now = (v.GetMasterVolume().unwrap_or(0.0), v.GetMute().is_ok_and(|m| m.as_bool()));
+        }
+        Ok(told(now.0, now.1))
+    }
+}
+
 /// Runs until the sender is dropped.
 pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     let (tx, rx) = channel();

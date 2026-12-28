@@ -35,13 +35,13 @@ pub fn take(p: PWSTR) -> String {
     }
 }
 
-/// `%LOCALAPPDATA%\Smooth`, or `SMOOTH_HOME` for tests and portable use.
+/// `%LOCALAPPDATA%\Drift`, or `DRIFT_HOME` for tests and portable use.
 pub fn data_dir() -> PathBuf {
-    if let Some(p) = std::env::var_os("SMOOTH_HOME") {
+    if let Some(p) = std::env::var_os("DRIFT_HOME") {
         return p.into();
     }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join(smooth_core::APP)
+    base.join(drift_core::APP)
 }
 
 pub fn now() -> i64 {
@@ -58,6 +58,30 @@ pub fn to_local(utc: i64) -> i64 {
             return utc;
         }
         ((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) as i64 / 10_000_000 - EPOCH
+    }
+}
+/// How many seconds the clocks of a time zone are ahead of the ones here at the moment, summer time included.
+pub fn ahead(zone: &str) -> Option<i64> {
+    unsafe {
+        let mut z = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        let mut i = 0;
+        while EnumDynamicTimeZoneInformation(i, &mut z) == 0 {
+            if text(&z.TimeZoneKeyName) == zone {
+                let (mut utc, mut there) = (windows::Win32::System::SystemInformation::GetSystemTime(), SYSTEMTIME::default());
+                (utc.wSecond, utc.wMilliseconds) = (0, 0);
+                SystemTimeToTzSpecificLocalTimeEx(Some(&z), &utc, &mut there).ok()?;
+                let mut here = SYSTEMTIME::default();
+                SystemTimeToTzSpecificLocalTimeEx(None, &utc, &mut here).ok()?;
+                let seconds = |t: &SYSTEMTIME| {
+                    let mut f = FILETIME::default();
+                    SystemTimeToFileTime(t, &mut f).ok()?;
+                    Some(((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as i64 / 10_000_000)
+                };
+                return Some(seconds(&there)? - seconds(&here)?);
+            }
+            i += 1;
+        }
+        None
     }
 }
 pub fn local_now() -> i64 {
@@ -178,7 +202,7 @@ pub fn system_look() -> SystemLook {
             transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
             animations: anim.as_bool(),
             h24,
-            language: smooth_core::i18n::detect(&ui_language()),
+            language: drift_core::i18n::detect(&ui_language()),
             // Kept as 0xaabbggrr.
             accent: reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor").map(|c| c.swap_bytes() >> 8),
         }

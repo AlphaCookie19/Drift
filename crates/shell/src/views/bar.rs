@@ -1,15 +1,16 @@
 //! The bar: the islands and the pill at rest.
 use crate::state::*;
 use crate::ui::*;
-use smooth_compose::painter::Shared;
-use smooth_compose::Align;
-use smooth_core::agents::Phase;
-use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
-use smooth_core::date::{countdown, minutes, Date};
-use smooth_core::feeds::Sky;
-use smooth_core::i18n::{plural, span, tr, weekday_short};
-use smooth_core::{rect, Rect};
+use drift_compose::painter::Shared;
+use drift_compose::Align;
+use drift_core::agents::Phase;
+use drift_core::color::{Color, Palette};
+use drift_core::config::{Ai, Count, Detail, DiskShows, Island};
+use drift_core::date::{countdown, minutes, Date};
+use drift_core::feeds::Sky;
+use drift_core::i18n::{plural, span, tr, weekday_short};
+use drift_core::usage::{left, Left};
+use drift_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
@@ -78,7 +79,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
-            Island::ShowDesktop => Some(s.label.clone()),
+            Island::ShowDesktop | Island::Away => Some(s.label.clone()),
             _ => None,
         };
     }
@@ -140,18 +141,22 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Apps | Island::Tray => None,
+        Island::Away => Some(match st.missed.away {
+            Some(_) => (tr("I am back").into(), Act::Away(false)),
+            None => (tr("I am going away").into(), Act::Away(true)),
+        }),
+        Island::Status | Island::Apps | Island::Tray | Island::Talk | Island::Player => None,
     }
 }
 
 /// The AI accounts on the bar, each with the limit that stands for it.
-fn on_bar(st: &State) -> impl Iterator<Item = (&smooth_core::usage::Plan, smooth_core::usage::Window)> {
-    let seats = smooth_core::usage::seats(&st.cfg.ai, &st.accounts);
-    st.accounts.iter().zip(seats).filter(|x| x.1 == smooth_core::config::Seat::Bar).filter_map(|(p, _)| Some((p, p.main(st.cfg.ai.number, utc(st))?)))
+fn on_bar(st: &State) -> impl Iterator<Item = (&drift_core::usage::Plan, drift_core::usage::Window)> {
+    let seats = drift_core::usage::seats(&st.cfg.ai, &st.accounts);
+    st.accounts.iter().zip(seats).filter(|x| x.1 == drift_core::config::Seat::Bar).filter_map(|(p, _)| Some((p, p.main(st.cfg.ai.number, utc(st))?)))
 }
 
 pub fn percent(v: f32) -> String {
-    smooth_core::i18n::percent((v.clamp(0.0, 1.0) * 100.0).round() as u32)
+    drift_core::i18n::percent((v.clamp(0.0, 1.0) * 100.0).round() as u32)
 }
 pub fn load_color(c: &Palette, v: f32) -> Color {
     if v > 0.92 {
@@ -162,13 +167,25 @@ pub fn load_color(c: &Palette, v: f32) -> Color {
         c.accent
     }
 }
+/// Amber when little is left, red when hardly anything is; `None` while there is enough.
+pub fn low_color(c: &Palette, percent: f32) -> Option<Color> {
+    match left(percent) {
+        Left::Enough => None,
+        Left::Low => Some(c.warn),
+        Left::Critical => Some(c.bad),
+    }
+}
+/// The same for a battery. One that is plugged in is nothing to worry about.
+pub fn battery_color(c: &Palette, b: &drift_platform::power::Battery) -> Option<Color> {
+    low_color(c, b.percent as f32).filter(|_| !b.plugged)
+}
+/// The same for a limit of which `v` is used, 0–1.
+pub fn limit_color(c: &Palette, v: f32) -> Option<Color> {
+    low_color(c, 100.0 - v * 100.0)
+}
 /// The empty part next to it. That is all there is to see of a limit with nothing left, so it has to say so.
 pub fn load_track(c: &Palette, v: f32) -> Color {
-    if v > 0.8 {
-        load_color(c, v).alpha(0.3)
-    } else {
-        c.track
-    }
+    limit_color(c, v).map_or(c.track, |l| l.alpha(0.3))
 }
 /// How far a limit is used, in words.
 pub fn limit(ai: &Ai, used: f32) -> String {
@@ -203,7 +220,7 @@ pub fn sky_glyph(s: Sky, day: bool) -> &'static str {
     }
 }
 pub fn degrees(st: &State, t: f32) -> String {
-    let t = if st.cfg.weather.units == smooth_core::config::Units::Fahrenheit { t * 1.8 + 32.0 } else { t };
+    let t = if st.cfg.weather.units == drift_core::config::Units::Fahrenheit { t * 1.8 + 32.0 } else { t };
     format!("{}°", t.round() as i32)
 }
 pub fn net_glyph(st: &State) -> char {
@@ -216,6 +233,20 @@ pub fn net_glyph(st: &State) -> char {
         g::ETHERNET
     }
 }
+/// Red without internet, amber when the Wi-Fi hardly gets here. Not before anything is known about it.
+pub fn net_color(c: &Palette, n: &drift_platform::net::Net) -> Color {
+    if !n.online {
+        if *n == Default::default() {
+            c.dim
+        } else {
+            c.bad
+        }
+    } else if n.wireless && n.bars <= 1 {
+        c.warn
+    } else {
+        c.text
+    }
+}
 pub fn volume_glyph(st: &State) -> char {
     let s = &st.sound;
     match (s.volume * 100.0) as u32 {
@@ -226,7 +257,7 @@ pub fn volume_glyph(st: &State) -> char {
         _ => g::VOLUME[3],
     }
 }
-pub fn battery_glyph(b: &smooth_platform::power::Battery) -> char {
+pub fn battery_glyph(b: &drift_platform::power::Battery) -> char {
     let i = (b.percent as usize + 5) / 10;
     if b.plugged {
         g::CHARGING[i.min(10)]
@@ -266,7 +297,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
+        Island::Talk => return talk(f, st),
         Island::Tray => return tray(f, st, ctx),
+        Island::Player => return player(f, st),
+        Island::Away => return away(f, st),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
@@ -300,21 +334,45 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.icon(g::CAMERA, 13.0, c.good);
                     f.gap(7.0);
                 }
-                f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
+                f.icon(net_glyph(st), 15.0, net_color(&c, &st.net));
                 f.gap(8.0);
+                if st.net.bluetooth == Some(true) {
+                    f.icon(g::BLUETOOTH, 14.0, c.text);
+                    f.gap(8.0);
+                }
                 f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
                 if let Some(b) = &st.battery {
                     f.gap(8.0);
-                    f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
+                    f.icon(battery_glyph(b), 17.0, battery_color(&c, b).unwrap_or(c.text));
                     f.gap(3.0);
-                    f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
+                    f.sized(&drift_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
                 }
             });
-            let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
+            let second = st.second_clock();
+            let now = drift_core::i18n::long_date(day)
+                + ", "
+                + &st.clock(minutes(st.now))
+                + &second.as_ref().map(|s| format!(", {s}")).unwrap_or_default()
+                + match st.office() {
+                    Some(drift_core::zones::Office::Open) => tr(", at work"),
+                    Some(drift_core::zones::Office::Overtime) => tr(", closed, you are working overtime"),
+                    Some(drift_core::zones::Office::Closed) => tr(", closed"),
+                    None => "",
+                };
             chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
                 f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
                 f.gap(7.0);
                 f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
+                let Some(second) = &second else { return };
+                // Next to each other, with a line between them.
+                f.gap(10.0);
+                f.add(1.0, |ui, r| ui.p.fill(r.center(1.0, 18.0), 0.0, c.text.alpha(0.28)));
+                f.gap(10.0);
+                if let Some(o) = st.office() {
+                    f.add(7.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, [c.good, c.bad, c.faint][o as usize]));
+                    f.gap(6.0);
+                }
+                f.text(second, 13.5, 600, c.text);
             });
             f.gap(6.0);
             return;
@@ -375,13 +433,58 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Ai => {
             let mut any = false;
             let cfg = &st.cfg.ai;
+            if cfg.detail == Detail::Bars && on_bar(st).next().is_some() {
+                // The worst of all its limits, even one there is no room for.
+                let worst = on_bar(st).flat_map(|(p, w)| p.both(utc(st)).into_iter().chain([w])).map(|w| w.used / 100.0).fold(0.0, f32::max);
+                f.icon(g::SPEED, 15.0, limit_color(&c, worst).unwrap_or(c.accent));
+                f.gap(3.0);
+                let several = on_bar(st).count() > 1;
+                for (p, w) in on_bar(st) {
+                    let mut all = p.both(utc(st));
+                    // A narrow screen has room for the one that matters.
+                    if all.is_empty() || several || ctx.w < if st.track.is_some() { 1750.0 } else { 1450.0 } {
+                        all = vec![w];
+                    }
+                    for w in all {
+                        if std::mem::replace(&mut any, true) {
+                            f.gap(9.0);
+                            f.add(1.0, |ui, r| ui.p.fill(r.center(1.0, 18.0), 0.0, c.line));
+                            f.gap(3.0);
+                        }
+                        f.gap(6.0);
+                        let v = w.used / 100.0;
+                        f.add(40.0, |ui, r| {
+                            let r = r.center(40.0, 6.0);
+                            ui.p.fill(r, 3.0, load_track(&c, v));
+                            let full = r.w * cfg.shown(v).clamp(0.0, 1.0);
+                            if full > 0.5 {
+                                ui.p.fill(rect(r.x, r.y, full.max(6.0), r.h), 3.0, limit_color(&c, v).unwrap_or(c.good));
+                            }
+                        });
+                        f.gap(8.0);
+                        f.text(&limit(cfg, w.used), 12.5, 600, c.text);
+                        f.gap(5.0);
+                        let which = match w.length {
+                            _ if several => p.name.clone(),
+                            0 => String::new(),
+                            l if l >= 6 * 86400 => tr("this week").into(),
+                            // Whole hours: "5h", not "5h 0m".
+                            l if l % 3600 == 0 => span(l).split(' ').next().unwrap_or("").into(),
+                            l => span(l),
+                        };
+                        f.text(&which, 12.5, 400, c.dim);
+                    }
+                }
+                f.gap(14.0);
+                return;
+            }
             if cfg.detail == Detail::Rings && on_bar(st).next().is_some() {
                 // One small thing, quiet until a limit is nearly used up. The rest is a click away.
                 f.x = (f.h - 24.0) / 2.0;
                 f.add(24.0, |ui, r| {
                     for (i, (_, w)) in on_bar(st).take(3).enumerate() {
                         let v = w.used / 100.0;
-                        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
+                        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), limit_color(&c, v).unwrap_or(c.dim), load_track(&c, v));
                     }
                 });
                 f.x += (f.h - 24.0) / 2.0;
@@ -392,7 +495,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 let shown = cfg.shown(v);
                 f.gap(if any { 12.0 } else { 0.0 });
                 any = true;
-                f.add(20.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 8.5, 3.0, shown, load_color(&c, v), load_track(&c, v)));
+                f.add(20.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 8.5, 3.0, shown, limit_color(&c, v).unwrap_or(c.accent), load_track(&c, v)));
                 f.gap(7.0);
                 if cfg.detail == Detail::Names {
                     f.text(&p.name, 12.5, 400, c.dim);
@@ -447,7 +550,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
 
 /// Seconds since 1970 in UTC; the state keeps local time.
 pub fn utc(_: &State) -> i64 {
-    smooth_platform::util::now()
+    drift_platform::util::now()
 }
 pub fn level_color(c: &Palette, level: u8) -> Color {
     match level {
@@ -455,6 +558,9 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
         n => c.accent.alpha([0.35, 0.55, 0.78, 1.0][(n as usize - 1).min(3)]),
     }
 }
+
+/// The line between the apps that are open and the rest.
+pub const BORDER: f32 = 13.0;
 
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
@@ -469,7 +575,11 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     });
     let tasks = st.tasks_on(ctx.monitor);
     let n = tasks.len().min(ctx.apps);
-    for t in &tasks[..n] {
+    let border = drift_core::tasks::border(&tasks, n).filter(|_| st.cfg.bar.open_first);
+    for (i, t) in tasks[..n].iter().enumerate() {
+        if border == Some(i) {
+            f.add(BORDER, |ui, r| ui.p.fill(r.center(1.0, 20.0), 0.0, c.line));
+        }
         f.add(SLOT, |ui, r| {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
@@ -487,6 +597,18 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 None => Drawn::Letter(name),
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
+            // The number of unread messages, or whatever the app says with it.
+            let size = (icon.w * 0.58).round().max(13.0);
+            let at = rect(icon.right() - size * 0.62, icon.y - size * 0.34, size, size);
+            let before = || {
+                let aumids = st.wins.iter().filter(|w| t.windows.contains(&w.hwnd)).map(|w| w.aumid.to_lowercase());
+                aumids.chain([t.id.to_lowercase()]).find_map(|k| st.counts.get(&k).copied())
+            };
+            if let Some(b) = t.windows.iter().find_map(|w| st.badges.get(w)) {
+                ui.out.sprites.push(Sprite { key: format!("badge:{}", t.id), r: at, draw: Drawn::Icon(b.clone(), 1.0), magnify: false });
+            } else if let Some(n) = before() {
+                ui.out.sprites.push(Sprite { key: format!("badge:{}", t.id), r: at, draw: Drawn::Count(n), magnify: false });
+            }
             if !t.windows.is_empty() {
                 let w = if on {
                     16.0
@@ -621,13 +743,14 @@ fn pill(f: &mut Flow, st: &State) {
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
             let left = t.left().as_secs_f32();
+            let ends = drift_core::date::nearly_over(left, t.total);
             f.gap(10.0);
             f.add(28.0, |ui, r| {
-                ui.p.ring(r.cx(), r.cy(), 12.0, 3.0, left / t.total.max(1) as f32, c.accent, c.track);
+                ui.p.ring(r.cx(), r.cy(), 12.0, 3.0, left / t.total.max(1) as f32, if ends { c.bad } else { c.accent }, c.track);
                 ui.p.icon(if t.focus { g::FOCUS } else { g::TIMER }, r, 11.0, c.dim);
             });
             f.gap(10.0);
-            f.sized(&countdown(left.ceil() as i64), &countdown(t.total), 15.0, 600, c.text);
+            f.sized(&countdown(left.ceil() as i64), &countdown(t.total), 15.0, 600, if ends { c.bad } else { c.text });
             f.gap(8.0);
             f.text(
                 if t.paused.is_some() {
@@ -652,10 +775,10 @@ fn pill(f: &mut Flow, st: &State) {
         Pill::Toast => {
             let Some(Toast { note: n, .. }) = &st.toast else { return };
             f.gap(16.0);
-            f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
+            f.add(32.0, |ui, r| match drift_core::color::Color::parse(&n.body) {
                 _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
                 Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
-                None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
+                None if n.app == drift_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
                 None => ui.p.icon(g::BELL, r, 20.0, c.dim),
             });
             f.gap(13.0);
@@ -732,6 +855,133 @@ fn pill(f: &mut Flow, st: &State) {
     }
 }
 
+/// One button that marks the user as away. While they are, all of it has another colour and says since when.
+fn away(f: &mut Flow, st: &State) {
+    let Some(a) = st.missed.away else {
+        return f.add(H, |ui, r| ui.p.icon(g::MOON, r, 16.0, ui.c.text));
+    };
+    let gone = countdown((drift_platform::util::local_now() - a.since).max(0));
+    let like: String = gone.chars().map(|c| if c.is_ascii_digit() { '8' } else { c }).collect();
+    let word = f.sh.measure(tr("Away"), 13.0, 600, None).0.ceil() + 1.0;
+    let time = f.sh.measure(&like, 13.0, 600, None).0.ceil() + 1.0;
+    let col = away_colour(st);
+    f.add(36.0 + word + 7.0 + time + 15.0, |ui, r| {
+        let dark = drift_core::color::rgb(0x111114);
+        let ink = if col.contrast(dark) > col.contrast(Color::WHITE) { dark } else { Color::WHITE };
+        ui.p.fill(r, r.h / 2.0, col);
+        ui.p.icon(g::MOON, rect(r.x + 13.0, r.y, 18.0, r.h), 15.0, ink);
+        ui.text(tr("Away"), rect(r.x + 36.0, r.y, word, r.h), 13.0, 600, ink);
+        ui.text(&gone, rect(r.x + 36.0 + word + 7.0, r.y, time, r.h), 13.0, 600, ink);
+    });
+}
+/// As chosen in the settings, or that of the theme.
+pub fn away_colour(st: &State) -> Color {
+    Color::parse(&st.cfg.general.away_colour).unwrap_or(st.pal.accent)
+}
+
+/// What is playing: its picture, which shows the video or the app, and the buttons for it.
+fn player(f: &mut Flow, st: &State) {
+    use drift_platform::media::Cmd;
+    let Some(t) = &st.track else { return };
+    f.gap(7.0);
+    // The video on its own, or the app that plays.
+    let open = if t.in_browser() { Some((tr("Show the video"), Act::Video)) } else { super::home::player_target(st, &t.app).map(|a| (tr("Open"), a)) };
+    f.add(30.0, |ui, r| {
+        let r = r.center(30.0, 30.0);
+        match &st.cover {
+            Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
+            None => {
+                ui.p.fill(r, 9.0, ui.c.track);
+                ui.picture(&IconRef::App(t.app.clone()), r.center(20.0, 20.0));
+            }
+        }
+        let Some((label, act)) = &open else { return };
+        let s = ui.spot(r, label, 9.0, act.clone());
+        s.detail = format!("{} {}", t.title, t.artist);
+        s.tip = Some([t.title.as_str(), t.artist.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" – "));
+    });
+    f.gap(4.0);
+    let [before, after] = super::home::around_play(t);
+    f.add(30.0, |ui, r| before.draw(ui, r.center(30.0, 30.0)));
+    f.add(30.0, |ui, r| {
+        let (glyph, label) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+        ui.icon_button(r.center(30.0, 30.0), glyph, label, Act::Media(Cmd::Toggle));
+    });
+    f.add(30.0, |ui, r| after.draw(ui, r.center(30.0, 30.0)));
+    f.gap(7.0);
+}
+
+/// Two buttons: a microphone to dictate with, and a sound wave to talk. While something goes on there is one that stops
+/// it instead, and a line of text before them: that it listens, or the step it is at.
+fn talk(f: &mut Flow, st: &State) {
+    use crate::hear::Dictate;
+    use drift_core::talk::Phase;
+    let see = || Act::Toggle(What::Talk);
+    let c = f.c;
+    let line = match (st.dictate, &st.talk) {
+        (Dictate::On, _) => Some((tr("Listening").to_string(), c.text)),
+        (Dictate::Writing, _) => Some((tr("Writing it down").into(), c.dim)),
+        (_, None) => None,
+        (_, Some(t)) => Some(match &t.phase {
+            Phase::Listening if t.muted => (tr("You are muted").into(), c.bad),
+            Phase::Listening if t.said.is_empty() => (tr("Listening").into(), c.dim),
+            Phase::Listening => (drift_core::talk::tail(&t.said, 34), c.text),
+            Phase::Thinking => (tr("Thinking").into(), c.dim),
+            Phase::Working => (t.now().unwrap_or(tr("Working on it")).into(), c.text),
+            Phase::Asking(_) => (tr("Waiting for your permission").into(), c.warn),
+            Phase::Done(a) => (a.lines().next().unwrap_or_default().into(), c.text),
+        }),
+    };
+    if let Some((text, col)) = line {
+        f.gap(15.0);
+        let w = (f.sh.measure(&text, 13.0, 600, None).0.ceil() + 2.0).min(260.0);
+        f.add(w, |ui, r| {
+            ui.text(&text, r, 13.0, 600, col);
+            // The line leads to the whole conversation.
+            ui.spot(r.inset(-9.0, 5.0), super::talk::title(st), 15.0, see()).detail = text.clone();
+        });
+        f.gap(6.0);
+    } else if st.cfg.general.talk_hint && st.cfg.general.talk_key {
+        // Gone as soon as something goes on.
+        f.gap(15.0);
+        f.text(tr("Win+J to talk"), 12.5, 400, c.dim);
+        f.gap(4.0);
+    }
+    f.gap(5.0);
+    // Who is being talked to.
+    f.add(24.0, |ui, r| {
+        let name = crate::talk::model(st);
+        sun(ui.p, r.center(20.0, 20.0));
+        ui.spot(r.center(24.0, 30.0), &name, 12.0, see()).tip = Some(name.clone());
+    });
+    f.gap(5.0);
+    let busy = st.talk.as_ref().is_some_and(|t| t.busy());
+    // While it works there is nothing to say, but a question can be answered aloud.
+    if st.dictate == Dictate::On || st.dictate == Dictate::Off && (!busy || matches!(st.talk.as_ref().map(|t| &t.phase), Some(Phase::Asking(_)))) {
+        f.add(30.0, |ui, r| {
+            let s = super::talk::dictate(ui, r.center(30.0, 30.0));
+            s.alt = see();
+        });
+        f.gap(6.0);
+    }
+    if busy || st.dictate != Dictate::Off {
+        f.add(30.0, |ui, r| {
+            let s = ui.button(r.center(30.0, 30.0), Some(g::STOP), "", Kind::Primary, Act::TalkEnd);
+            (s.label, s.alt) = (tr("Stop").into(), see());
+        });
+    } else {
+        f.add(30.0, |ui, r| {
+            let (r, c) = (r.center(30.0, 30.0), ui.c);
+            ui.p.circle(r.cx(), r.cy(), 15.0, c.accent);
+            for (i, h) in [5.0, 11.0, 16.0, 9.0, 5.0].into_iter().enumerate() {
+                ui.p.fill(rect(r.cx() - 8.0 + i as f32 * 3.6 - 0.2, r.cy() - h / 2.0, 2.0, h), 1.0, c.on_accent);
+            }
+            ui.spot(r, tr("Talk to Drift"), 15.0, Act::Talk).alt = see();
+        });
+    }
+    f.gap(5.0);
+}
+
 /// `482913` → `482 913`.
 pub fn spaced(d: &str) -> String {
     let n = d.chars().count();
@@ -774,7 +1024,7 @@ mod tests {
     #[test]
     fn show_desktop_is_a_button_without_a_panel() {
         use super::*;
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let look = drift_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let st = State::new(Default::default(), look);
         assert!(matches!(whole(&st, Island::ShowDesktop), Some((_, Act::ShowDesktop))));
     }

@@ -1,8 +1,8 @@
 //! A small vocabulary for drawing interface: rounded boxes, text, icons, rings, charts.
 //! All coordinates are device-independent pixels.
 use crate::gfx::Gfx;
-use smooth_shapes::color::Color;
-use smooth_shapes::{rect, Rect};
+use drift_shapes::color::Color;
+use drift_shapes::{rect, Rect};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -275,6 +275,18 @@ impl<'a> Painter<'a> {
             build(&s);
             s.Close().ok()?;
             Some(g)
+        }
+    }
+    /// A filled triangle.
+    pub fn triangle(&self, p: [(f32, f32); 3], col: Color) {
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(p[0].0, p[0].1), D2D1_FIGURE_BEGIN_FILLED);
+            s.AddLine(v2(p[1].0, p[1].1));
+            s.AddLine(v2(p[2].0, p[2].1));
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
         }
     }
     /// An arc from twelve o'clock, clockwise; `from` and `to` in 0..=1.
