@@ -426,8 +426,8 @@ impl App {
     pub fn brain_for(&mut self, text: &str) {
         let user = self.user_name();
         let link = &self.link;
-        let who = (self.st.cfg.ai.brain, self.st.cfg.ai.local_model.clone());
-        // Another one was chosen since.
+        let who = (self.st.cfg.ai.brain, self.st.cfg.ai.local_model.clone(), self.st.cfg.ai.apps);
+        // Another one was chosen since, or a connected app was switched on or off.
         if self.brain.as_ref().is_some_and(|b| b.who != who) {
             self.brain = None;
         }

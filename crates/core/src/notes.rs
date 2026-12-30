@@ -73,8 +73,13 @@ pub fn line(now: i64, text: &str) -> String {
 pub fn recent(file: &str, now: i64, days: i64) -> String {
     let first = Date::of(now - (days.clamp(1, 366) - 1) * DAY);
     let mut v: Vec<&str> = file.trim_start_matches('\u{feff}').lines().map(str::trim).filter(|l| l.get(..10).and_then(Date::parse).is_some_and(|d| d >= first)).collect();
-    let more = v.len().saturating_sub(MOST);
-    v.drain(..more);
+    // How the user usually does something is still wanted when many other notes came after it.
+    let mut more = v.len().saturating_sub(MOST);
+    v.retain(|l| {
+        let goes = more > 0 && !l.contains("  Usual");
+        more -= goes as usize;
+        !goes
+    });
     if v.is_empty() {
         return "There are no notes from that time.".into();
     }
@@ -84,6 +89,13 @@ pub fn recent(file: &str, now: i64, days: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn usual_steps_are_not_pushed_out() {
+        let day = Date::new(2026, 12, 30).at(600);
+        let file = line(day, "Usual timesheet: 15 minutes of admin first") + &(0..MOST + 5).map(|i| line(day, &format!("Note {i}"))).collect::<String>();
+        let v = recent(&file, day, 366);
+        assert!(v.contains("Usual timesheet") && !v.contains("Note 5\n") && v.contains(&format!("Note {}", MOST + 4)) && v.lines().count() == MOST);
+    }
     #[test]
     fn notes_are_understood() {
         for (said, note) in [

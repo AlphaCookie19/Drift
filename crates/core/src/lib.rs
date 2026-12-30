@@ -1,6 +1,7 @@
 //! Everything the shell decides without asking Windows. All of it is unit-tested.
 pub mod agent;
 pub mod agents;
+pub mod apps;
 pub mod brain;
 pub mod bubble;
 pub mod calc;

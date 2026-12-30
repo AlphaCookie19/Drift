@@ -1,5 +1,6 @@
 //! How Drift and Claude Code talk to each other. Claude Code runs as a program of its own and speaks in lines of JSON. It
 //! gets the tools in `deeds` and nothing else: everything it wants to use has to be asked for here.
+use crate::apps::{Apps, Month, Names, Verdict};
 use crate::deeds::{tools, Deed};
 use serde_json::{json, Value};
 use std::io::BufRead;
@@ -25,9 +26,10 @@ pub fn instructions(user: &str, folders: &[(&str, String)]) -> String {
     )
 }
 
-/// What Claude Code is started with. `prompt` comes from `instructions`.
-pub fn arguments(prompt: &str, servers: &str) -> Vec<String> {
-    [
+/// What Claude Code is started with. `prompt` comes from `instructions`, and `settings` is a file with `apps::settings` when
+/// the user has switched on some of them.
+pub fn arguments(prompt: &str, servers: &str, settings: Option<&str>) -> Vec<String> {
+    let mut out = vec![
         "-p",
         "--input-format",
         "stream-json",
@@ -36,10 +38,9 @@ pub fn arguments(prompt: &str, servers: &str) -> Vec<String> {
         "--verbose",
         "--model",
         "sonnet",
-        // None of its own tools, none of the user's settings, and no record on the disk.
+        // None of its own tools but the one that finds others, none of the user's settings, and no record on the disk.
         "--tools",
-        "",
-        "--strict-mcp-config",
+        if settings.is_some() { "ToolSearch" } else { "" },
         "--mcp-config",
         servers,
         "--setting-sources",
@@ -53,13 +54,17 @@ pub fn arguments(prompt: &str, servers: &str) -> Vec<String> {
         "stdio",
         "--system-prompt",
         prompt,
-    ]
-    .map(String::from)
-    .to_vec()
+    ];
+    match settings {
+        // The connectors of the user's account come along, but only those that are allowed in there.
+        Some(s) => out.extend(["--settings", s]),
+        None => out.push("--strict-mcp-config"),
+    }
+    out.into_iter().map(String::from).collect()
 }
 /// Goes into the file that `servers` is the path of.
 pub fn servers() -> String {
-    json!({"mcpServers": {US: {"type": "sdk", "name": US}}}).to_string()
+    json!({"mcpServers": {US: {"type": "sdk", "name": US, "alwaysLoad": true}}}).to_string()
 }
 pub fn hello() -> String {
     json!({"type": "control_request", "request_id": "hello", "request": {"subtype": "initialize", "sdkMcpServers": [US]}}).to_string()
@@ -85,6 +90,15 @@ pub enum Heard {
         id: Value,
         deed: Result<Deed, String>,
     },
+    /// It wants to use something that is not ours. Answer with `allow` or `deny`.
+    Other {
+        request: String,
+        tool: String,
+        input: Value,
+        call: String,
+    },
+    /// What came of such a thing, by call.
+    Came(Vec<(String, Value)>),
     /// Which model it is.
     Model(String),
     Answer(String),
@@ -105,12 +119,27 @@ pub fn read(line: &str) -> Option<Heard> {
             let request = text("/request_id")?;
             match text("/request/subtype")? {
                 "mcp_message" if text("/request/server_name") == Some(US) => Some(tool_server(request, &v["request"]["message"])),
-                "can_use_tool" => Some(Heard::Reply(success(request, json!({"behavior": "deny", "message": "Only the tools of Drift can be used here."})))),
+                "can_use_tool" => Some(Heard::Other {
+                    request: request.into(),
+                    tool: text("/request/tool_name").unwrap_or_default().into(),
+                    input: v["request"]["input"].clone(),
+                    call: text("/request/tool_use_id").unwrap_or_default().into(),
+                }),
                 _ => Some(Heard::Reply(json!({"type": "control_response", "response": {"subtype": "error", "request_id": request, "error": "Not supported"}}).to_string())),
             }
         }
+        "user" => {
+            let all = v.pointer("/message/content")?.as_array()?;
+            Some(Heard::Came(all.iter().filter_map(|c| Some((c["tool_use_id"].as_str()?.to_string(), c["content"].clone()))).collect()))
+        }
         _ => None,
     }
+}
+fn allow(request: &str, input: &Value) -> String {
+    success(request, json!({"behavior": "allow", "updatedInput": input}))
+}
+fn deny(request: &str, why: &str) -> String {
+    success(request, json!({"behavior": "deny", "message": why}))
 }
 fn success(request: &str, response: Value) -> String {
     json!({"type": "control_response", "response": {"subtype": "success", "request_id": request, "response": response}}).to_string()
@@ -143,15 +172,34 @@ pub fn result(request: &str, id: &Value, done: Result<String, String>) -> String
 pub trait Hands {
     /// See to it that this may happen, and do it.
     fn act(&mut self, deed: Deed) -> Result<String, String>;
+    /// May this go on in a connected app? The question, if it takes a yes, and what is seen meanwhile.
+    fn allow(&mut self, _question: Option<String>, _step: String) -> Result<(), String> {
+        Err("Nothing can be used here".into())
+    }
+    /// Which one it is now.
+    fn month(&self) -> Option<Month> {
+        None
+    }
     fn model(&mut self, name: String);
     fn answer(&mut self, text: Result<String, String>);
 }
 /// Listen until the other side is gone.
-pub fn listen(from: impl BufRead, mut write: impl FnMut(String), hands: &mut dyn Hands) {
+pub fn listen(from: impl BufRead, mut write: impl FnMut(String), hands: &mut dyn Hands, on: Apps) {
+    let mut names = Names::default();
     for line in from.split(b'\n').map_while(Result::ok) {
         match read(&String::from_utf8_lossy(&line)) {
             Some(Heard::Reply(r)) => write(r),
             Some(Heard::Tool { request, id, deed }) => write(result(&request, &id, deed.and_then(|d| hands.act(d)))),
+            Some(Heard::Other { request, tool, input, call }) => {
+                let may = match names.judge(on, &tool, &input, &call, hands.month()) {
+                    Verdict::Go(step) => hands.allow(None, step),
+                    Verdict::Ask(question, step) => hands.allow(Some(question), step),
+                    Verdict::No(why) => Err(why),
+                };
+                // Exactly what was asked about is what happens.
+                write(may.map_or_else(|why| deny(&request, &why), |_| allow(&request, &input)));
+            }
+            Some(Heard::Came(all)) => all.iter().for_each(|(call, r)| names.learn(call, r)),
             Some(Heard::Model(m)) => hands.model(m),
             Some(Heard::Answer(t)) => hands.answer(Ok(t)),
             Some(Heard::Failed(t)) => hands.answer(Err(t)),
@@ -206,6 +254,15 @@ mod tests {
             self.0.push(d.step());
             Ok("done".into())
         }
+        fn allow(&mut self, question: Option<String>, step: String) -> Result<(), String> {
+            let ask = question.is_some();
+            self.0.push(question.unwrap_or(step));
+            if ask && self.0.iter().any(|x| x == "no") {
+                Err("The user said no.".into())
+            } else {
+                Ok(())
+            }
+        }
         fn model(&mut self, name: String) {
             self.0.push(model_name(&name));
         }
@@ -230,7 +287,7 @@ mod tests {
         ]
         .join("\n");
         let (mut out, mut hands) = (vec![], Pretend::default());
-        listen(lines.as_bytes(), |l| out.push(serde_json::from_str::<Value>(&l).unwrap()), &mut hands);
+        listen(lines.as_bytes(), |l| out.push(serde_json::from_str::<Value>(&l).unwrap()), &mut hands, Apps::default());
         assert_eq!(hands.0, ["Sonnet 5.6", "Opening Spotify", "Ok(\"Spotify is open.\")"]);
         let at = |n: usize, p: &str| out[n].pointer(&format!("/response/response/mcp_response/result{p}")).cloned().unwrap_or_default();
         assert_eq!(at(0, "/protocolVersion"), "x");
@@ -239,9 +296,24 @@ mod tests {
     }
     #[test]
     fn nothing_else_may_be_used() {
-        let l = json!({"type": "control_request", "request_id": "r", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {}}}).to_string();
-        let Some(Heard::Reply(r)) = read(&l) else { panic!() };
-        assert!(r.contains("\"deny\"") && !r.contains("allow"));
+        let ask =
+            |tool: &str, input: Value| json!({"type": "control_request", "request_id": "r", "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input, "tool_use_id": "t"}}).to_string();
+        let run = |lines: &[String], on: Apps, hands: &mut Pretend| {
+            let mut out = vec![];
+            listen(lines.join("\n").as_bytes(), |l| out.push(serde_json::from_str::<Value>(&l).unwrap()["response"]["response"].clone()), hands, on);
+            out
+        };
+        let slack = Apps { slack: true, sheets: false };
+        let read = ask("mcp__claude_ai_Slack__slack_read_channel", json!({}));
+        let came = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "Channel: #general (C0GENERAL1)"}]}]}}).to_string();
+        let send = ask("mcp__claude_ai_Slack__slack_send_message", json!({"channel_id": "C0GENERAL1", "message": "Hi"}));
+        let mut h = Pretend::default();
+        let out = run(&[ask("Bash", json!({})), read.clone()], Apps::default(), &mut h);
+        assert!(out.iter().all(|o| o["behavior"] == "deny") && h.0.is_empty());
+        let out = run(&[read.clone(), came.clone(), send.clone()], slack, &mut h);
+        assert_eq!(h.0, ["Looking in Slack", "Send this in Slack to #general?\nHi"]);
+        assert_eq!((&out[1]["behavior"], &out[1]["updatedInput"]["message"]), (&json!("allow"), &json!("Hi")));
+        assert_eq!(run(&[read, came, send], slack, &mut Pretend(vec!["no".into()]))[1]["behavior"], "deny");
     }
     #[test]
     fn what_goes_wrong_is_known() {

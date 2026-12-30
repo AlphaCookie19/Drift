@@ -3,6 +3,16 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates.
 What changed in Smooth before Drift began is in [docs/SMOOTH-CHANGELOG.md](docs/SMOOTH-CHANGELOG.md).
 
+## 0.12.0
+
+### New
+
+- Slack and Google Sheets, when Claude does the work. Switch them on under Settings, AI; both are off at first. They go through the connectors of your own Claude account, so there is no clicking around in a window: “Answer in the plans thread in general that I am on it”, or “add 15 minutes of admin to my timesheet”.
+- Reading just happens. Before Drift sends a message or writes into a sheet it shows you where and what, and waits for your yes. It cannot delete anything there, and other connectors of your account stay out of reach.
+- “Fill in my timesheet as usual”: the first time Drift asks how that goes and keeps it in your quick notes, on your computer. The next day it knows. To change it, edit the note.
+- When a sheet is for another month than this one, the question says so.
+- What the connected apps can do is looked up only when you ask for it, so other requests use hardly more of your limit than before.
+
 ## 0.11.0
 
 ### New

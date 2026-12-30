@@ -2,6 +2,7 @@
 //! stays when it falls over. Or one of the others in `agent.rs`, which are only asked over the network.
 use crate::jobs::{Link, Msg};
 use drift_core::agent;
+use drift_core::apps::{self, Apps};
 use drift_core::brain::{self, Trouble};
 use drift_core::codex::{self, Codex, Wrong};
 use drift_core::config::{find_setup, Brains, Setup, WorkItem};
@@ -58,6 +59,8 @@ pub struct Desk {
 struct Life {
     alive: AtomicBool,
     child: Mutex<Option<Child>>,
+    /// Something was read in a connected app for the request it is at.
+    private: AtomicBool,
 }
 /// `None` ends it.
 type Lines = Sender<Option<String>>;
@@ -65,30 +68,31 @@ type Lines = Sender<Option<String>>;
 pub struct Brain {
     /// Events carry it, so that what an earlier one still had to say is not taken for news.
     pub id: u32,
-    /// Who it is, and the model if it was chosen.
-    pub who: (Brains, String),
+    /// Who it is, the model if it was chosen, and which connected apps it may use.
+    pub who: (Brains, String, Apps),
     lines: Lines,
     answers: Sender<bool>,
     life: Arc<Life>,
 }
 
 impl Brain {
-    pub fn new(link: &Link, user: String, who: (Brains, String)) -> Brain {
+    pub fn new(link: &Link, user: String, who: (Brains, String, Apps)) -> Brain {
         static NEXT: AtomicU32 = AtomicU32::new(1);
         let id = NEXT.fetch_add(1, SeqCst);
         let (lines, rx) = channel();
         let (answers, heard) = channel();
-        let life = Arc::new(Life { alive: AtomicBool::new(true), child: Mutex::new(None) });
+        let life = Arc::new(Life { alive: AtomicBool::new(true), child: Mutex::new(None), private: AtomicBool::new(false) });
         let voice = Voice { id, who: who.0, link: link.clone(), life: life.clone() };
-        let (back, model) = (lines.clone(), who.1.clone());
+        let (back, model, on) = (lines.clone(), who.1.clone(), who.2);
         thread("brain", move || match voice.who {
-            Brains::Claude => run(voice, user, rx, back, heard),
+            Brains::Claude => run(voice, user, on, rx, back, heard),
             Brains::ChatGpt => run_codex(voice, user, rx, heard),
             _ => run_other(voice, user, model, rx, heard),
         });
         Brain { id, who, lines, answers, life }
     }
     pub fn ask(&self, text: &str, setups: &[Setup]) {
+        self.life.private.store(false, SeqCst);
         let setups: Vec<&str> = setups.iter().map(|s| s.say.as_str()).collect();
         let say = if self.who.0 == Brains::Claude { brain::request } else { brain::words };
         let _ = self.lines.send(Some(say(text, &now(), &setups)));
@@ -171,7 +175,7 @@ fn program() -> Option<Command> {
     })
 }
 
-fn start(user: &str) -> Result<Child, String> {
+fn start(user: &str, on: Apps) -> Result<Child, String> {
     let mut c = program().ok_or_else(|| tr("Claude Code was not found on this computer").to_string())?;
     // An empty folder, so that nothing in it is taken for part of the conversation.
     let dir = data_dir().join("assistant");
@@ -179,7 +183,12 @@ fn start(user: &str) -> Result<Child, String> {
     let servers = data_dir().join("assistant.json");
     std::fs::write(&servers, brain::servers()).map_err(|e| e.to_string())?;
     let user = if user.trim().is_empty() { "the user" } else { user.trim() };
-    c.args(brain::arguments(&brain::instructions(user, &folders()), &servers.to_string_lossy()));
+    let settings = on.any().then(|| data_dir().join("assistant-apps.json"));
+    if let Some(f) = &settings {
+        std::fs::write(f, apps::settings(on)).map_err(|e| e.to_string())?;
+    }
+    let prompt = brain::instructions(user, &folders()) + &apps::instructions(on);
+    c.args(brain::arguments(&prompt, &servers.to_string_lossy(), settings.as_ref().map(|f| f.to_string_lossy()).as_deref()));
     // With a key in the environment it would be paid by use, not by the subscription.
     for k in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"] {
         c.env_remove(k);
@@ -188,8 +197,8 @@ fn start(user: &str) -> Result<Child, String> {
     c.spawn().map_err(|e| e.to_string())
 }
 
-fn run(voice: Voice, user: String, lines: Receiver<Option<String>>, back: Lines, heard: Receiver<bool>) {
-    let mut child = match start(&user) {
+fn run(voice: Voice, user: String, on: Apps, lines: Receiver<Option<String>>, back: Lines, heard: Receiver<bool>) {
+    let mut child = match start(&user, on) {
         Ok(c) => c,
         Err(e) => return voice.say(Event::Failed(e)),
     };
@@ -215,7 +224,7 @@ fn run(voice: Voice, user: String, lines: Receiver<Option<String>>, back: Lines,
     let v = voice.clone();
     thread("brain-hands", move || {
         let mut fingers = Fingers { voice: v.clone(), hands: Hands::default(), heard, begun: vec![] };
-        brain::listen(BufReader::new(from), |l| drop(back.send(Some(l))), &mut fingers);
+        brain::listen(BufReader::new(from), |l| drop(back.send(Some(l))), &mut fingers, on);
         // It should not have left on its own.
         let why = complaint.lock().unwrap().clone();
         v.fail(&why);
@@ -577,7 +586,20 @@ struct Fingers {
     /// What was opened a moment ago.
     begun: Vec<(String, Instant)>,
 }
+/// What the assistant hears when the user pressed Stop.
+const STOPPED: &str = "The user pressed Stop.";
 impl Fingers {
+    /// Wait for a yes, and for the word if it takes one.
+    fn ask(&mut self, question: String, word: Option<&'static str>) -> Result<(), String> {
+        // An answer to something else must not count for this.
+        while self.heard.try_recv().is_ok() {}
+        self.voice.say(Event::News(News::Ask(question, word)));
+        match self.heard.recv() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("The user said no, or did not answer. Leave it alone.".into()),
+            Err(_) => Err(STOPPED.into()),
+        }
+    }
     fn desk(&self) -> Result<Desk, String> {
         let (tx, rx) = channel();
         self.voice.say(Event::Look(tx));
@@ -671,7 +693,6 @@ impl Fingers {
 }
 impl brain::Hands for Fingers {
     fn act(&mut self, deed: Deed) -> Result<String, String> {
-        const STOPPED: &str = "The user pressed Stop.";
         let deed = match deed {
             Deed::SaveSetup(name, _) => Deed::SaveSetup(name, self.open_now()?),
             Deed::FillSetup(name, all, add, opens) => {
@@ -683,19 +704,18 @@ impl brain::Hands for Fingers {
         // First see what it is really about, then ask about exactly that, then do exactly that.
         let ready = self.hands.ready(deed)?;
         let word = match ready.deed.care() {
+            // What was read in Slack must not get out through an address somebody there has made up.
+            Care::Go if matches!(ready.deed, Deed::OpenSite(..)) && self.voice.life.private.load(SeqCst) => Some(None),
             Care::Go => None,
             Care::Yes => Some(None),
             Care::Word(w) => Some(Some(w)),
         };
         if let Some(word) = word {
-            // An answer to something else must not count for this.
-            while self.heard.try_recv().is_ok() {}
-            self.voice.say(Event::News(News::Ask(ready.deed.question(), word)));
-            match self.heard.recv() {
-                Ok(true) => {}
-                Ok(false) => return Err("The user said no, or did not answer. Leave it alone.".into()),
-                Err(_) => return Err(STOPPED.into()),
-            }
+            let q = match &ready.deed {
+                Deed::OpenSite(u, _) => format!("Open this page?\n{u}"),
+                d => d.question(),
+            };
+            self.ask(q, word)?;
         }
         if !self.voice.alive() {
             return Err(STOPPED.into());
@@ -764,6 +784,21 @@ impl brain::Hands for Fingers {
         };
         self.voice.say(Event::Timer(timer));
         Ok("Done".into())
+    }
+    fn allow(&mut self, question: Option<String>, step: String) -> Result<(), String> {
+        if let Some(q) = question {
+            self.ask(q, None)?;
+        }
+        if !self.voice.alive() {
+            return Err(STOPPED.into());
+        }
+        self.voice.life.private.store(true, SeqCst);
+        self.voice.say(Event::News(News::Step(step)));
+        Ok(())
+    }
+    fn month(&self) -> Option<apps::Month> {
+        let d = drift_core::date::Date::of(util::local_now());
+        Some((d.y, d.m))
     }
     fn model(&mut self, name: String) {
         self.voice.say(Event::Model(format!("Claude {}", brain::model_name(&name))));

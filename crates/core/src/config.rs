@@ -448,6 +448,8 @@ pub struct Ai {
     pub local_model: String,
     /// “Hey Drift” begins a call.
     pub wake: bool,
+    /// What Claude may use of the connectors in the user's own account. Only Claude can.
+    pub apps: crate::apps::Apps,
     /// Read what T3 Code knows.
     pub t3: bool,
     /// Read what the Claude app and Claude Code tell.
@@ -578,6 +580,7 @@ impl Default for Ai {
             local_model: String::new(),
             voice: "Kore".into(),
             wake: true,
+            apps: Default::default(),
             t3: true,
             claude: true,
             codex: true,

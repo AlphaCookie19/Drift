@@ -468,7 +468,19 @@ fn rows(l: &mut List, p: Page) {
                 l.button(&title, sub, if used == b { tr("In use") } else { tr("Use") }, if used == b { Act::None } else { Act::Use(b) });
             }
             match used {
-                Brains::Claude => {}
+                Brains::Claude => {
+                    l.toggle("Slack", tr("Reads and sends messages through your Claude account, and asks before it sends"), cfg.ai.apps.slack, |c| c.ai.apps.slack ^= true);
+                    l.toggle("Google Sheets", tr("Finds, reads and fills in sheets, and asks before it writes"), cfg.ai.apps.sheets, |c| c.ai.apps.sheets ^= true);
+                    if cfg.ai.apps.any() {
+                        l.button(
+                            tr("Connect them to your Claude account"),
+                            tr("Once, on the website of Claude. For sheets also connect Google Drive, which finds them by name"),
+                            tr("Open"),
+                            Act::Url("https://claude.ai/customize/connectors".into()),
+                        );
+                        l.note(tr("In a live call, what Drift tells you about them goes to Google. Type to Drift for anything confidential."));
+                    }
+                }
                 Brains::ChatGpt => {
                     let (there, signed) = st.codex;
                     if !there {

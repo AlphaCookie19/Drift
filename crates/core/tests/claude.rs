@@ -56,13 +56,13 @@ fn ask(yes: bool, requests: &[&str]) -> Vec<(Vec<Deed>, String)> {
     let servers = dir.join("servers.json");
     std::fs::write(&servers, brain::servers()).unwrap();
     let prompt = brain::instructions("Jay", &[("Downloads", r"C:\Users\Jay\Downloads".into()), ("Documents", r"C:\Users\Jay\Documents".into())]);
-    let mut p = Command::new("claude").args(brain::arguments(&prompt, &servers.to_string_lossy())).current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut p = Command::new("claude").args(brain::arguments(&prompt, &servers.to_string_lossy(), None)).current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let to = Arc::new(Mutex::new(p.stdin.take().unwrap()));
     let say = move |l: String| writeln!(to.lock().unwrap(), "{l}").unwrap();
     say(brain::hello());
     let (tx, rx) = channel();
     let (from, reply) = (BufReader::new(p.stdout.take().unwrap()), say.clone());
-    std::thread::spawn(move || brain::listen(from, reply, &mut Pretend(vec![], yes, tx)));
+    std::thread::spawn(move || brain::listen(from, reply, &mut Pretend(vec![], yes, tx), Default::default()));
     let out = requests
         .iter()
         .map(|r| {

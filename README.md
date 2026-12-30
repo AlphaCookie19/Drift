@@ -22,6 +22,8 @@ an account.
 | “What did I miss?” | sums up the notifications of the last day |
 | “Hey Drift, take note that Anna wants the guide” | saves it with the time, without a call |
 | “Draft a reply to this email” (after you copied it) | writes it, ready to paste with <kbd>Ctrl</kbd>+<kbd>V</kbd> |
+| “Post in the plans thread on Slack that I'm on it” | shows you the message and sends it after your yes (Claude only) |
+| “Add 15 minutes of admin to my timesheet” | finds the Google Sheet, shows you the row, and writes it after your yes (Claude only) |
 | “I'm going AFK” | marks you as away and counts how long |
 | “Turn Spotify down and set a timer for 20 minutes” | does both |
 | “Move the PDFs from Downloads to Documents” | shows you the files and asks first |
@@ -51,6 +53,10 @@ Settings → AI → *Who does the work*. All of them get the same tools and the 
 <img src="docs/pictures/brains.webp" width="420" alt="The menu to switch between Claude, ChatGPT, Gemini, DeepSeek and Offline, with what is left of each">
 
 Click the sign of the AI on the bar to switch to another one. The menu also shows what is left, as far as the service tells.
+
+**Slack and Google Sheets** work through the connectors of your own Claude account. Connect them at
+[claude.ai](https://claude.ai/customize/connectors), and Google Drive too, which finds sheets by name. Then switch them on under
+Settings → AI. They are off at first, Drift always asks before it sends or writes, and it cannot delete anything there.
 
 Live calls use Gemini to listen and speak, with a free key from Google. Whoever you chose above does the work.
 
@@ -97,6 +103,7 @@ same taskbar.
 - Quick notes are a text file in your documents. A note taken with “Hey Drift” is written down on your computer and goes nowhere.
 - In a live call your voice goes to Google. With a free key Google may use what it gets to improve its products.
 - What you ask, and what Drift reads on a page or from the clipboard to do it, goes to the AI you chose. With Offline, and without a live call, that is nobody.
+- Slack and Google Sheets are only touched when you switch them on. What Drift reads there goes to Claude, and in a live call what it tells you goes to Google, too.
 - GitHub is asked for new versions, unless you switch that off.
 
 ## Build it
