@@ -3,6 +3,8 @@
 <p align="center">Say what you want, and it does it: open your work apps, find a video, tidy up your downloads, tell you what you missed.</p>
 <p align="center"><a href="https://github.com/AlphaCookie19/Drift/releases/latest">Download</a> · <a href="CHANGELOG.md">What is new</a> · <a href="docs/EDITING.md">Change it</a></p>
 
+![Drift at the bottom of the screen, opening the work apps, turning the music down and setting a timer after being asked to](docs/pictures/talk.webp)
+
 Drift takes the place of the taskbar with a floating bar of glass islands, and puts an assistant into it. You choose which AI does the
 work, also one that runs on your own computer for free. It is one small program written in Rust, without a browser engine and without
 an account.
@@ -24,6 +26,10 @@ an account.
 | “Turn Spotify down and set a timer for 20 minutes” | does both |
 | “Move the PDFs from Downloads to Documents” | shows you the files and asks first |
 
+| It tells you what you missed | It asks before it deletes |
+|---|---|
+| ![The answer to “What did I miss?”](docs/pictures/missed.webp) | ![A question with the names of three files, and the buttons No and Delete](docs/pictures/asks.webp) |
+
 **Three ways to ask.** Press the wave button, or say “Hey Drift”, and just talk. Press the microphone or <kbd>Win</kbd>+<kbd>J</kbd> to
 dictate. Or type.
 
@@ -42,6 +48,10 @@ Settings → AI → *Who does the work*. All of them get the same tools and the 
 | **DeepSeek** | paid by use | [API key](https://platform.deepseek.com/api_keys) | DeepSeek, in China |
 | **Offline** | free | [Ollama](https://ollama.com), no key | **your own computer** |
 
+<img src="docs/pictures/brains.webp" width="420" alt="The menu to switch between Claude, ChatGPT, Gemini, DeepSeek and Offline, with what is left of each">
+
+Click the sign of the AI on the bar to switch to another one. The menu also shows what is left, as far as the service tells.
+
 Live calls use Gemini to listen and speak, with a free key from Google. Whoever you chose above does the work.
 
 ## The rest of the bar
@@ -54,6 +64,12 @@ Live calls use Gemini to listen and speak, with a free key from Google. Whoever 
 - **AI limits.** How much is left of your Claude and Codex plans, and when they start over.
 - **Everything from Smooth:** Start and search, Alt+Tab with live windows, what you copied, screenshots, quick settings, themes that follow
   your wallpaper, and 16 languages for most of the program.
+
+| Your day | In light | Quick settings |
+|---|---|---|
+| ![Music, timer, what you copied, and the calendar](docs/pictures/home.webp) | ![The same in the light theme](docs/pictures/home-light.webp) | ![Wi-Fi, Bluetooth, sound, brightness and more](docs/pictures/quick.webp) |
+
+The pictures are drawn by Drift itself, with made-up names and messages.
 
 The pills can stand on the left, in the center or on the right, and in the size you like.
 

@@ -28,6 +28,7 @@ use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
 /// `what out.png [light] [en|pl|ru|…] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`
+/// With `desk=700` the view stands over the bar on a screen that is so high; `desk` alone shows the bar.
 /// With an accent the picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -60,6 +61,12 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
+        let desk = val("desk").and_then(|h| h.parse::<f32>().ok());
+        if desk.is_some() || name == "bar" {
+            // Neither the made-up app without a picture nor a code that hides the clock.
+            st.tasks.retain(|t| t.id != "Notes");
+            st.code = None;
+        }
         let Some(list) = pick(&mut st, name) else {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
@@ -68,7 +75,7 @@ pub fn run(args: &[String]) -> Result<()> {
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
             gfx.shared.cut();
-            let (w, h, px) = paint(&gfx, &st, &list, scale)?;
+            let (w, h, px) = paint(&gfx, &st, &list, scale, desk)?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -88,6 +95,32 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "talk" | "talk-ask" | "talk-done" => {
+            let step = |t: &str, done| drift_core::talk::Step { text: t.into(), done };
+            let (said, steps, phase) = match name {
+                "talk" => (
+                    "Start work, then turn the music down and set a timer for 25 minutes.",
+                    vec![step("Opened your work apps", true), step("Turned the music down", true), step("Setting a timer for 25 minutes", false)],
+                    drift_core::talk::Phase::Working,
+                ),
+                "talk-ask" => (
+                    "Delete the old installers from my Downloads.",
+                    vec![step("Looked through Downloads", true)],
+                    drift_core::talk::Phase::Asking(drift_core::talk::Ask {
+                        what: "Delete 3 files from Downloads: setup-old.exe, player-installer.exe and driver-2024.zip?".into(),
+                        word: Some("delete"),
+                        sure: true,
+                    }),
+                ),
+                _ => (
+                    "What did I miss?",
+                    vec![step("Read the notifications of today", true)],
+                    drift_core::talk::Phase::Done("Two things. Anna asks if you are still on for tomorrow, and your design review starts in 15 minutes.".into()),
+                ),
+            };
+            st.talk = Some(drift_core::talk::Talk { phase, muted: false, voice: false, said: said.into(), steps });
+            What::Talk
+        }
         "home" => What::Home,
         "month" => {
             st.month = true;
@@ -450,10 +483,11 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, desk: Option<f32>) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
+        _ if desk.is_some() => (1920.0, desk.unwrap_or_default()),
         None => (1920.0, 130.0),
         Some(x) => {
             let s = views::size(st, sh, ctx, x);
@@ -466,15 +500,30 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
             Some(b) => p.image(b, p.area(), 0.0, 1.0),
             None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
         }
+        // What the panel in front of it belongs to, and where that begins.
+        let mut over = (w / 2.0, h);
+        if list.is_empty() || desk.is_some() {
+            let from = match list.first() {
+                Some(What::Talk | What::Menu(Menu::Brain)) => Island::Talk,
+                Some(What::Quick(_)) => Island::Status,
+                Some(What::Start) => Island::Apps,
+                _ => Island::Pill,
+            };
+            for (i, r) in layout::islands(st, sh, &mut ctx, None) {
+                let r = r.offset(0.0, h - ctx.h);
+                let what = What::Island(i);
+                glass(p, st, r, views::radius(&what, r.h));
+                view(p, st, ctx, &what, r);
+                over = (if i == from { r.cx() } else { over.0 }, over.1.min(r.y));
+            }
+        }
         match list.first() {
-            None => {
-                let all = layout::islands(st, sh, &mut ctx, None);
-                for (i, r) in all {
-                    let r = r.offset(0.0, h - ctx.h);
-                    let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h));
-                    view(p, st, ctx, &what, r);
-                }
+            None => {}
+            Some(x) if desk.is_some() => {
+                let s = views::size(st, sh, ctx, x);
+                let r = rect((over.0 - s.0 / 2.0).clamp(12.0, w - s.0 - 12.0).round(), (over.1 - 12.0 - s.1).round(), s.0, s.1);
+                glass(p, st, r, views::radius(x, r.h));
+                view(p, st, ctx, x, r);
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
@@ -490,14 +539,19 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop];
-    cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
+    cfg.general.second_clock = "Tokyo Standard Time".into();
+    cfg.ai.local_model = "qwen3.5:9b".into();
+    let item = drift_core::config::WorkItem::new;
+    cfg.setups[0].items = vec![item("Terminal", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"), item("Microsoft Edge", "MSEdge")];
+    cfg.weather.town = Some(Town { name: "London".into(), region: "England, United Kingdom".into(), lat: 51.5, lon: -0.1 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
     let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, language: "en", accent: None });
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
-    st.user = "Ada Nowak".into();
+    st.user = "Ada Lane".into();
+    st.ahead = Some(8 * 3600);
+    (st.wakes, st.claude_code, st.gemini, st.deepseek, st.codex) = (true, true, true, true, (true, true));
     let picture = match wall {
         Some(f) => os::image::load(f, if accent.is_some() { 4096 } else { 480 }).ok(),
         None => None,
@@ -633,7 +687,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         link: None,
     };
     st.notes = vec![
-        note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
+        note(1, "Mail", "MSEdge", "Anna Reed", "Are we still on for tomorrow? I can bring the prints.", 240),
         note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),
     ];
     st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });
@@ -648,7 +702,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.stash.items[1].pinned = true;
     st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { text: t.0.into(), done: t.1, day }).collect();
     let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false };
-    st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Ola", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
+    st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Lisa", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
     st.own = vec![OwnEvent { title: "Call the bank".into(), start: day.at(17 * 60 + 30) }];
     st.weather = Some(Weather {
         temp: 17.0,
@@ -664,7 +718,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let plan = |id: &str, name: &str, maker: &str, windows, ago| Plan { id: id.into(), name: name.into(), maker: maker.into(), windows, seen: utc - ago, spare: 0, ..Default::default() };
     st.accounts = vec![
         plan("claude", "Claude", "Claude", vec![win("", 58.0, 7200, 18000), win("", 34.0, 4 * 86400, 7 * 86400)], 0),
-        plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
+        plan("codex", "Codex", "ChatGPT", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
+        Plan { says: drift_core::usage::Says::Money(4.2, "USD".into()), ..plan("deepseek", "DeepSeek", "DeepSeek", vec![], 60) },
     ];
     st.found = crate::jobs::Found { t3: Some(2), claude: true, ..Default::default() };
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
